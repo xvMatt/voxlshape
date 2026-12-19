@@ -1,0 +1,27 @@
+# Dependencies & build output
+node_modules/
+build/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Tauri / Rust desktop build output
+src-tauri/target/
+src-tauri/gen/
+*.exe
+*.msi
+
+# Local env & logs
+.env*
+!.env.example
+*.log
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Temporary chat attachments & workspace metadata (not part of the release source)
+public/assets/aistudio/
+.aistudio/

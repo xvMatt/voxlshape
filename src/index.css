@@ -1,0 +1,325 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    --vxl-bg-base: #111317;
+    --vxl-bg-surface: #14171d;
+    --vxl-bg-elevated: #181b22;
+    --vxl-bg-control: #1c2028;
+    --vxl-bg-hover: #232833;
+    --vxl-bg-active: #2a3140;
+    --vxl-text-primary: #eef0f4;
+    --vxl-text-secondary: #cbd2dc;
+    --vxl-text-muted: #8b93a1;
+    --vxl-text-on-accent: #ffffff;
+    --vxl-accent: #4f86f7;
+    --vxl-accent-hover: #3d75eb;
+    --vxl-accent-soft: #7fa9fa;
+    --vxl-accent-tint: rgba(79, 134, 247, 0.17);
+    --vxl-accent-border: rgba(79, 134, 247, 0.55);
+    --vxl-danger: #ef4444;
+    --vxl-danger-bg: rgba(239, 68, 68, 0.22);
+    --vxl-border-subtle: rgba(255, 255, 255, 0.08);
+    --vxl-border: rgba(255, 255, 255, 0.1);
+    --vxl-border-strong: rgba(255, 255, 255, 0.18);
+    --vxl-hover-overlay: rgba(255, 255, 255, 0.06);
+    --vxl-hover-overlay-strong: rgba(255, 255, 255, 0.12);
+    --vxl-track-bg: rgba(255, 255, 255, 0.26);
+    --vxl-scroll-thumb: rgba(255, 255, 255, 0.14);
+    --vxl-scroll-thumb-hover: rgba(255, 255, 255, 0.26);
+    --vxl-viewport-bg: #15181e;
+    --vxl-letter-spacing: 0em;
+    --radius-xs: 2px;
+    --radius-sm: 4px;
+    --radius-md: 6px;
+    --radius-lg: 8px;
+    --radius-xl: 12px;
+    --vxl-glass-bg: rgba(24, 27, 34, 0.72);
+    --vxl-glass-elevated: rgba(30, 34, 42, 0.84);
+    --vxl-glass-control: rgba(255, 255, 255, 0.08);
+    --vxl-glass-border: rgba(255, 255, 255, 0.13);
+    --vxl-glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+    --vxl-glass-shadow: 0 18px 48px rgba(0, 0, 0, 0.48), 0 4px 12px rgba(0, 0, 0, 0.28);
+    --vxl-glass-thumb: rgba(255, 255, 255, 0.16);
+    --vxl-glass-thumb-shadow: 0 1px 4px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  }
+
+  html, body, #root {
+    height: 100%;
+    height: 100dvh;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
+    font-family: var(--font-sans);
+    letter-spacing: var(--vxl-letter-spacing);
+    background-color: var(--vxl-bg-base);
+    color: var(--vxl-text-primary);
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  canvas {
+    -webkit-user-drag: none;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: none;
+  }
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.safe-pb {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+/* Custom sleek studio scrollbars driven by theme */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--vxl-scroll-thumb);
+  border-radius: var(--radius-xs);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--vxl-scroll-thumb-hover);
+}
+
+/* Custom range input styling for studio precision (Chromium, Safari & Firefox) */
+input[type="range"] {
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  appearance: none;
+  height: 20px;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  vertical-align: middle;
+}
+
+input[type="range"]:focus-visible {
+  outline: 2px solid var(--vxl-accent-border);
+  outline-offset: 2px;
+  border-radius: 9999px;
+}
+
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 5px;
+  border-radius: 9999px;
+  background: var(--vxl-track-bg);
+  box-shadow: inset 0 0 0 1px var(--vxl-border-subtle);
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 9999px;
+  background: var(--vxl-accent);
+  border: 2px solid var(--vxl-text-primary);
+  margin-top: -4px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Firefox tracks, filled progress bar, and thumb */
+input[type="range"]::-moz-range-track {
+  height: 5px;
+  border-radius: 9999px;
+  background: var(--vxl-track-bg);
+  box-shadow: inset 0 0 0 1px var(--vxl-border-subtle);
+  border: none;
+}
+
+input[type="range"]::-moz-range-progress {
+  height: 5px;
+  border-radius: 9999px;
+  background: var(--vxl-accent);
+}
+
+input[type="range"]::-moz-range-thumb {
+  width: 13px;
+  height: 13px;
+  border-radius: 9999px;
+  background: var(--vxl-accent);
+  border: 2px solid var(--vxl-text-primary);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  box-sizing: border-box;
+  transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.mobile-ui input[type="range"]::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 9999px;
+}
+
+.mobile-ui input[type="range"]::-moz-range-track,
+.mobile-ui input[type="range"]::-moz-range-progress {
+  height: 6px;
+  border-radius: 9999px;
+}
+
+.mobile-ui input[type="range"]::-webkit-slider-thumb {
+  width: 20px;
+  height: 20px;
+  margin-top: -7px;
+}
+
+.mobile-ui input[type="range"]::-moz-range-thumb {
+  width: 20px;
+  height: 20px;
+}
+
+input[type="range"]::-webkit-slider-thumb:hover,
+input[type="range"]::-moz-range-thumb:hover {
+  transform: scale(1.12);
+}
+
+input[type="number"] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+/* ================================================================
+   Canvas UI Style — Modern Apple-inspired floating frosted glass
+   ================================================================ */
+.vxl-glass {
+  background-color: var(--vxl-glass-bg);
+  backdrop-filter: blur(26px) saturate(1.45);
+  -webkit-backdrop-filter: blur(26px) saturate(1.45);
+  border: 1px solid var(--vxl-glass-border);
+  box-shadow: var(--vxl-glass-shadow), var(--vxl-glass-rim);
+}
+
+.vxl-glass-elevated {
+  background-color: var(--vxl-glass-elevated);
+  backdrop-filter: blur(30px) saturate(1.55);
+  -webkit-backdrop-filter: blur(30px) saturate(1.55);
+  border: 1px solid var(--vxl-glass-border);
+  box-shadow: var(--vxl-glass-shadow), var(--vxl-glass-rim);
+}
+
+.vxl-seg-track {
+  background-color: var(--vxl-glass-control);
+}
+
+.vxl-seg-thumb {
+  background-color: var(--vxl-glass-thumb);
+  box-shadow: var(--vxl-glass-thumb-shadow);
+}
+
+/* Refined tactile white-thumb sliders in Canvas UI (WebKit & Firefox) */
+.ui-canvas input[type="range"]::-webkit-slider-runnable-track {
+  height: 5px;
+  border-radius: 9999px;
+  background: var(--vxl-track-bg);
+}
+
+.ui-canvas input[type="range"]::-moz-range-track {
+  height: 5px;
+  border-radius: 9999px;
+  background: var(--vxl-track-bg);
+}
+
+.ui-canvas input[type="range"]::-moz-range-progress {
+  height: 5px;
+  border-radius: 9999px;
+  background: var(--vxl-accent);
+}
+
+.ui-canvas input[type="range"]::-webkit-slider-thumb {
+  width: 15px;
+  height: 15px;
+  margin-top: -5px;
+  background: #ffffff;
+  border: 0.5px solid rgba(0, 0, 0, 0.2);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.32);
+}
+
+.ui-canvas input[type="range"]::-moz-range-thumb {
+  width: 15px;
+  height: 15px;
+  background: #ffffff;
+  border: 0.5px solid rgba(0, 0, 0, 0.2);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.32);
+}
+
+.ui-canvas input[type="range"]::-webkit-slider-thumb:hover,
+.ui-canvas input[type="range"]::-moz-range-thumb:hover {
+  transform: scale(1.1);
+}
+
+.ui-canvas ::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.ui-canvas ::-webkit-scrollbar-thumb {
+  border-radius: 9999px;
+}
+
+/* Floating inspector cards inside Canvas mode get airy inner surfaces */
+.ui-canvas .vxl-canvas-inspector > div {
+  background-color: transparent;
+}
+
+.ui-canvas .vxl-menu-surface {
+  background-color: var(--vxl-glass-elevated);
+  backdrop-filter: blur(28px) saturate(1.55);
+  -webkit-backdrop-filter: blur(28px) saturate(1.55);
+  border-color: var(--vxl-glass-border);
+  border-radius: 14px;
+  box-shadow: var(--vxl-glass-shadow), var(--vxl-glass-rim);
+}
+
+.ui-canvas .vxl-view-trigger {
+  background-color: transparent;
+  border-color: transparent;
+  border-radius: 9999px;
+  height: 28px;
+}
+
+.ui-canvas .vxl-view-trigger:hover {
+  background-color: var(--vxl-hover-overlay);
+}
+
+.ui-canvas .vxl-settings-dialog {
+  background-color: var(--vxl-glass-elevated);
+  backdrop-filter: blur(34px) saturate(1.55);
+  -webkit-backdrop-filter: blur(34px) saturate(1.55);
+  border-color: var(--vxl-glass-border);
+  border-radius: 20px;
+  box-shadow: var(--vxl-glass-shadow), var(--vxl-glass-rim);
+}
+
+

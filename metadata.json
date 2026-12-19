@@ -1,0 +1,6 @@
+{
+  "name": "Kubo Voxel Studio",
+  "description": "A modern shape-based 3D voxel editor with movable and rotatable voxel clusters, unlimited grid dimensions, versatile painting brushes, model-to-model importing, and perceptual color palette generation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
