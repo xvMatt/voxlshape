@@ -13,24 +13,6 @@ A modern, shape-based **3D voxel editor**, **PBR material painter**, and **live 
 
 ---
 
-## Download Windows `.exe`
-
-Ready-to-download Windows builds are generated automatically by GitHub Actions (`.github/workflows/build-windows-exe.yml`):
-
-1. Push a version tag (for example `v1.0.0`):
-   ```bash
-   git tag v1.0.0
-   git push origin v1.0.0
-   ```
-2. Wait ~3–5 minutes for the **Build Windows .exe** workflow to complete.
-3. Open your repository's **Releases** tab to download:
-   - **`voxlshape_1.0.0_x64-setup.exe`** — Standard Windows installer
-   - **`voxlshape.exe`** — Single portable standalone executable (no install required)
-
-You can also trigger a build manually from **Actions → Build Windows .exe → Run workflow** and grab the binaries from the workflow's **Artifacts** section.
-
----
-
 ## Run & Build Yourself
 
 ### Web App (Node.js 20+)
