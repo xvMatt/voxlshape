@@ -353,7 +353,8 @@ export function getBrushOffsets(size: number, tip: BrushTip): Vec3[] {
 export function getSymmetricCoords(
   coord: Vec3,
   pivot: Vec3,
-  symmetry: { x: boolean; y: boolean; z: boolean }
+  symmetry: { x: boolean; y: boolean; z: boolean },
+  radialFolds = 1
 ): Vec3[] {
   const results: Vec3[] = [coord];
   const px = Math.round(pivot[0] * 2) / 2;
@@ -381,6 +382,24 @@ export function getSymmetricCoords(
     for (let i = 0; i < len; i++) {
       const [x, y, z] = results[i];
       results.push([x, y, mirrorVal(z, pz)]);
+    }
+  }
+
+  // Optional rotational/radial symmetry around pivot Y axis (e.g. 2, 3, 4, 6, 8 folds)
+  if (radialFolds >= 2) {
+    const cx = px - 0.5;
+    const cz = pz - 0.5;
+    const baseLen = results.length;
+    for (let k = 1; k < radialFolds; k++) {
+      const ang = (k / radialFolds) * Math.PI * 2;
+      const cos = Math.cos(ang);
+      const sin = Math.sin(ang);
+      for (let i = 0; i < baseLen; i++) {
+        const [x, y, z] = results[i];
+        const dx = x - cx;
+        const dz = z - cz;
+        results.push([Math.round(cx + dx * cos - dz * sin), y, Math.round(cz + dx * sin + dz * cos)]);
+      }
     }
   }
 

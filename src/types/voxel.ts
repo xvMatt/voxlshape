@@ -167,6 +167,8 @@ export interface BrushSettings {
   shadeStrength: number; // 0.05..0.35
   shadeMode: 'lighten' | 'darken';
   symmetry: SymmetryAxes;
+  /** Optional rotational/radial symmetry fold count around the shape pivot Y axis (1 = off, 2/3/4/6/8) */
+  radialSymmetry?: number;
   /** 'auto' = Active Color (+ subtle variations for Noise/Spray); 'custom' = pick from brushColors list */
   colorMode: BrushColorMode;
   /** User-selected mix of colors used when colorMode === 'custom' (or multi-stop gradients / scatter) */
@@ -240,6 +242,11 @@ export type ShapePrimitiveType =
   | 'fence'
   | 'water'
   | 'prop'
+  | 'island'
+  | 'brick_wall'
+  | 'ruin_tower'
+  | 'mushroom_cluster'
+  | 'crystal_cluster'
   | 'empty';
 
 export type TreeSpecies = 'oak' | 'pine' | 'birch' | 'willow' | 'palm' | 'cherry' | 'dead';
@@ -448,7 +455,51 @@ export type ProceduralModifierType =
   | 'shatter'
   | 'dither'
   | 'cleanup'
-  | 'symmetry';
+  | 'symmetry'
+  | 'island_taper'
+  | 'flora_scatter'
+  | 'terraces'
+  | 'ivy_overgrow';
+
+export interface IslandTaperModifierOptions {
+  depth: number;
+  roughness: number;
+  stoneColor: string;
+  dirtColor: string;
+  vineChance: number;
+  vineColor: string;
+  seed: number;
+}
+
+export interface FloraScatterModifierOptions {
+  density: number;
+  grassHeight: number;
+  grassColor: string;
+  flowerChance: number;
+  flowerColor: string;
+  pebbleChance: number;
+  pebbleColor: string;
+  seed: number;
+}
+
+export interface TerracesModifierOptions {
+  stepHeight: number;
+  lipOverhang: boolean;
+  strataStrength: number;
+  bandColorA: string;
+  bandColorB: string;
+  seed: number;
+}
+
+export interface IvyOvergrowModifierOptions {
+  coverage: number;
+  climbHeight: number;
+  ivyColor: string;
+  mossColor: string;
+  blossomChance: number;
+  blossomColor: string;
+  seed: number;
+}
 
 export type DeformMode = 'bend' | 'twist' | 'taper' | 'wave' | 'shear';
 

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { CustomColorInput } from './CustomColorInput';
 import {
   X,
   Dices,
@@ -22,6 +23,10 @@ import {
   Contrast,
   Sparkles,
   FlipHorizontal2,
+  Mountain,
+  Flower2,
+  Layers,
+  Sprout,
 } from 'lucide-react';
 import {
   ArrayMode,
@@ -51,6 +56,10 @@ import {
   VoxelRegionSelection,
   VoxelShape,
   WeatheringModifierOptions,
+  IslandTaperModifierOptions,
+  FloraScatterModifierOptions,
+  TerracesModifierOptions,
+  IvyOvergrowModifierOptions,
 } from '../types/voxel';
 import {
   BRICK_STYLE_PRESETS,
@@ -114,6 +123,17 @@ import {
   applySymmetryModifier,
 } from '../engine/extraModifiers';
 import { ExtraModifierControls } from './ExtraModifierControls';
+import { V11ModifierControls } from './V11ModifierControls';
+import {
+  DEFAULT_FLORA_SCATTER_OPTIONS,
+  DEFAULT_ISLAND_TAPER_OPTIONS,
+  DEFAULT_IVY_OVERGROW_OPTIONS,
+  DEFAULT_TERRACES_OPTIONS,
+  applyFloraScatterModifier,
+  applyIslandTaperModifier,
+  applyIvyOvergrowModifier,
+  applyTerracesModifier,
+} from '../engine/v11Modifiers';
 
 interface ProceduralModifiersModalProps {
   isOpen: boolean;
@@ -183,6 +203,10 @@ const MODIFIER_TABS: Array<{
   { id: 'dither', label: 'Dither & Color Remap', shortLabel: 'Dither', icon: Contrast },
   { id: 'cleanup', label: 'Cleanup & Thicken', shortLabel: 'Cleanup', icon: Sparkles },
   { id: 'symmetry', label: 'Mirror & Kaleidoscope', shortLabel: 'Symmetry', icon: FlipHorizontal2 },
+  { id: 'island_taper', label: 'Floating Island Base', shortLabel: 'Island', icon: Mountain },
+  { id: 'flora_scatter', label: 'Grass & Wildflowers', shortLabel: 'Flora', icon: Flower2 },
+  { id: 'terraces', label: 'Erosion Terraces', shortLabel: 'Terraces', icon: Layers },
+  { id: 'ivy_overgrow', label: 'Creeping Ivy & Moss', shortLabel: 'Ivy', icon: Sprout },
 ];
 
 export const ProceduralModifiersModal: React.FC<ProceduralModifiersModalProps> = ({
@@ -248,6 +272,18 @@ export const ProceduralModifiersModal: React.FC<ProceduralModifiersModalProps> =
   }));
   const [symmetryOpts, setSymmetryOpts] = useState<SymmetryModifierOptions>(() => ({
     ...DEFAULT_SYMMETRY_OPTIONS,
+  }));
+  const [islandTaperOpts, setIslandTaperOpts] = useState<IslandTaperModifierOptions>(() => ({
+    ...DEFAULT_ISLAND_TAPER_OPTIONS,
+  }));
+  const [floraScatterOpts, setFloraScatterOpts] = useState<FloraScatterModifierOptions>(() => ({
+    ...DEFAULT_FLORA_SCATTER_OPTIONS,
+  }));
+  const [terracesOpts, setTerracesOpts] = useState<TerracesModifierOptions>(() => ({
+    ...DEFAULT_TERRACES_OPTIONS,
+  }));
+  const [ivyOvergrowOpts, setIvyOvergrowOpts] = useState<IvyOvergrowModifierOptions>(() => ({
+    ...DEFAULT_IVY_OVERGROW_OPTIONS,
   }));
   const [regionOpen, setRegionOpen] = useState(false);
   const [regionMask, setRegionMask] = useState<VoxelRegionSelection>({
@@ -386,6 +422,10 @@ export const ProceduralModifiersModal: React.FC<ProceduralModifiersModalProps> =
     ditherOpts,
     cleanupOpts,
     symmetryOpts,
+    islandTaperOpts,
+    floraScatterOpts,
+    terracesOpts,
+    ivyOvergrowOpts,
     regionMask,
   });
 
@@ -417,6 +457,10 @@ export const ProceduralModifiersModal: React.FC<ProceduralModifiersModalProps> =
         ditherOpts,
         cleanupOpts,
         symmetryOpts,
+        islandTaperOpts,
+        floraScatterOpts,
+        terracesOpts,
+        ivyOvergrowOpts,
         regionMask,
       });
     }, delay);
@@ -440,6 +484,10 @@ export const ProceduralModifiersModal: React.FC<ProceduralModifiersModalProps> =
     ditherOpts,
     cleanupOpts,
     symmetryOpts,
+    islandTaperOpts,
+    floraScatterOpts,
+    terracesOpts,
+    ivyOvergrowOpts,
     regionMask,
   ]);
 
@@ -534,6 +582,18 @@ export const ProceduralModifiersModal: React.FC<ProceduralModifiersModalProps> =
         break;
       case 'symmetry':
         res = applySymmetryModifier(src, st.symmetryOpts);
+        break;
+      case 'island_taper':
+        res = applyIslandTaperModifier(src, st.islandTaperOpts);
+        break;
+      case 'flora_scatter':
+        res = applyFloraScatterModifier(src, st.floraScatterOpts);
+        break;
+      case 'terraces':
+        res = applyTerracesModifier(src, st.terracesOpts);
+        break;
+      case 'ivy_overgrow':
+        res = applyIvyOvergrowModifier(src, st.ivyOvergrowOpts);
         break;
       default:
         return src;
@@ -704,6 +764,10 @@ export const ProceduralModifiersModal: React.FC<ProceduralModifiersModalProps> =
     const diOpts = useDebounced ? debouncedState.ditherOpts : ditherOpts;
     const cOpts = useDebounced ? debouncedState.cleanupOpts : cleanupOpts;
     const syOpts = useDebounced ? debouncedState.symmetryOpts : symmetryOpts;
+    const itOpts = useDebounced ? debouncedState.islandTaperOpts : islandTaperOpts;
+    const flOpts = useDebounced ? debouncedState.floraScatterOpts : floraScatterOpts;
+    const trOpts = useDebounced ? debouncedState.terracesOpts : terracesOpts;
+    const ivOpts = useDebounced ? debouncedState.ivyOvergrowOpts : ivyOvergrowOpts;
     const rMask = useDebounced ? debouncedState.regionMask : regionMask;
 
     let res: Record<string, string>;
@@ -754,6 +818,18 @@ export const ProceduralModifiersModal: React.FC<ProceduralModifiersModalProps> =
       case 'symmetry':
         res = applySymmetryModifier(src, syOpts);
         break;
+      case 'island_taper':
+        res = applyIslandTaperModifier(src, itOpts);
+        break;
+      case 'flora_scatter':
+        res = applyFloraScatterModifier(src, flOpts);
+        break;
+      case 'terraces':
+        res = applyTerracesModifier(src, trOpts);
+        break;
+      case 'ivy_overgrow':
+        res = applyIvyOvergrowModifier(src, ivOpts);
+        break;
     }
     if (!rMask.enabled) return res;
     return blendWithRegionMask(src, res, rMask);
@@ -777,6 +853,10 @@ export const ProceduralModifiersModal: React.FC<ProceduralModifiersModalProps> =
     asyncPreview.readyState.ditherOpts === ditherOpts &&
     asyncPreview.readyState.cleanupOpts === cleanupOpts &&
     asyncPreview.readyState.symmetryOpts === symmetryOpts &&
+    asyncPreview.readyState.islandTaperOpts === islandTaperOpts &&
+    asyncPreview.readyState.floraScatterOpts === floraScatterOpts &&
+    asyncPreview.readyState.terracesOpts === terracesOpts &&
+    asyncPreview.readyState.ivyOvergrowOpts === ivyOvergrowOpts &&
     asyncPreview.readyState.regionMask === regionMask;
 
   const handleApply = (mode: 'replace' | 'duplicate') => {
@@ -1370,13 +1450,12 @@ export const ProceduralModifiersModal: React.FC<ProceduralModifiersModalProps> =
                     >
                       <span className="text-[10px] text-[var(--vxl-text-muted)]">{c.label}</span>
                       <div className="flex items-center gap-1.5">
-                        <input
-                          type="color"
+                        <CustomColorInput
                           value={brickOpts[c.key]}
                           onChange={(e) =>
                             setBrickOpts((p) => ({ ...p, [c.key]: e.target.value }))
                           }
-                          className="w-5 h-5 rounded bg-transparent border border-[var(--vxl-border-strong)] cursor-pointer"
+                          className="w-5 h-5 rounded border border-[var(--vxl-border-strong)] cursor-pointer"
                         />
                         <span className="text-[10px] font-mono text-[var(--vxl-text-primary)] uppercase">
                           {brickOpts[c.key]}
@@ -1434,11 +1513,10 @@ export const ProceduralModifiersModal: React.FC<ProceduralModifiersModalProps> =
                       />
                       Snow Blanket & Icicles
                     </label>
-                    <input
-                      type="color"
+                    <CustomColorInput
                       value={weatherOpts.snowColor}
                       onChange={(e) => setWeatherOpts((p) => ({ ...p, snowColor: e.target.value }))}
-                      className="w-5 h-5 rounded bg-transparent border border-[var(--vxl-border-strong)] cursor-pointer"
+                      className="w-5 h-5 rounded border border-[var(--vxl-border-strong)] cursor-pointer"
                     />
                   </div>
                   {weatherOpts.snowEnabled && (
@@ -1536,19 +1614,17 @@ export const ProceduralModifiersModal: React.FC<ProceduralModifiersModalProps> =
                       Moss & Hanging Vines
                     </label>
                     <div className="flex items-center gap-1.5">
-                      <input
-                        type="color"
+                      <CustomColorInput
                         value={weatherOpts.mossColor}
                         onChange={(e) => setWeatherOpts((p) => ({ ...p, mossColor: e.target.value }))}
-                        className="w-5 h-5 rounded bg-transparent border border-[var(--vxl-border-strong)] cursor-pointer"
+                        className="w-5 h-5 rounded border border-[var(--vxl-border-strong)] cursor-pointer"
                       />
-                      <input
-                        type="color"
+                      <CustomColorInput
                         value={weatherOpts.mossHighlightColor}
                         onChange={(e) =>
                           setWeatherOpts((p) => ({ ...p, mossHighlightColor: e.target.value }))
                         }
-                        className="w-5 h-5 rounded bg-transparent border border-[var(--vxl-border-strong)] cursor-pointer"
+                        className="w-5 h-5 rounded border border-[var(--vxl-border-strong)] cursor-pointer"
                       />
                     </div>
                   </div>
@@ -1610,11 +1686,10 @@ export const ProceduralModifiersModal: React.FC<ProceduralModifiersModalProps> =
                         />
                         Rust / Grime
                       </label>
-                      <input
-                        type="color"
+                      <CustomColorInput
                         value={weatherOpts.rustColor}
                         onChange={(e) => setWeatherOpts((p) => ({ ...p, rustColor: e.target.value }))}
-                        className="w-5 h-5 rounded bg-transparent border border-[var(--vxl-border-strong)] cursor-pointer"
+                        className="w-5 h-5 rounded border border-[var(--vxl-border-strong)] cursor-pointer"
                       />
                     </div>
                     <input
@@ -1810,13 +1885,12 @@ export const ProceduralModifiersModal: React.FC<ProceduralModifiersModalProps> =
                             />
                             Glass Fill
                           </span>
-                          <input
-                            type="color"
+                          <CustomColorInput
                             value={facadeOpts.glassColor}
                             onChange={(e) =>
                               setFacadeOpts((p) => ({ ...p, glassColor: e.target.value }))
                             }
-                            className="w-5 h-5 rounded bg-transparent border border-[var(--vxl-border-strong)]"
+                            className="w-5 h-5 rounded border border-[var(--vxl-border-strong)]"
                           />
                         </label>
                         <label className="flex items-center justify-between p-2 rounded bg-[var(--vxl-bg-control)] text-[11px] cursor-pointer">
@@ -1831,13 +1905,12 @@ export const ProceduralModifiersModal: React.FC<ProceduralModifiersModalProps> =
                             />
                             Trim Frame
                           </span>
-                          <input
-                            type="color"
+                          <CustomColorInput
                             value={facadeOpts.frameColor}
                             onChange={(e) =>
                               setFacadeOpts((p) => ({ ...p, frameColor: e.target.value }))
                             }
-                            className="w-5 h-5 rounded bg-transparent border border-[var(--vxl-border-strong)]"
+                            className="w-5 h-5 rounded border border-[var(--vxl-border-strong)]"
                           />
                         </label>
                       </div>
@@ -1883,13 +1956,12 @@ export const ProceduralModifiersModal: React.FC<ProceduralModifiersModalProps> =
                       />
                       <span>Pillars</span>
                     </label>
-                    <input
-                      type="color"
+                    <CustomColorInput
                       value={facadeOpts.pillarColor}
                       onChange={(e) =>
                         setFacadeOpts((p) => ({ ...p, pillarColor: e.target.value }))
                       }
-                      className="w-5 h-5 rounded bg-transparent border border-[var(--vxl-border-strong)] cursor-pointer"
+                      className="w-5 h-5 rounded border border-[var(--vxl-border-strong)] cursor-pointer"
                     />
                   </div>
                 </div>
@@ -2693,6 +2765,24 @@ export const ProceduralModifiersModal: React.FC<ProceduralModifiersModalProps> =
               onToggleSplitIntoShapes={setSplitIntoShapes}
             />
 
+            {/* ==================== V1.1 ORGANIC & GEOLOGICAL MODIFIERS ==================== */}
+            {(activeTab === 'island_taper' ||
+              activeTab === 'flora_scatter' ||
+              activeTab === 'terraces' ||
+              activeTab === 'ivy_overgrow') && (
+              <V11ModifierControls
+                activeTab={activeTab}
+                islandTaperOpts={islandTaperOpts}
+                setIslandTaperOpts={setIslandTaperOpts}
+                floraScatterOpts={floraScatterOpts}
+                setFloraScatterOpts={setFloraScatterOpts}
+                terracesOpts={terracesOpts}
+                setTerracesOpts={setTerracesOpts}
+                ivyOvergrowOpts={ivyOvergrowOpts}
+                setIvyOvergrowOpts={setIvyOvergrowOpts}
+              />
+            )}
+
             {/* ==================== REGION BOX MASK (ALL NON-ARRAY MODIFIERS) ==================== */}
             {activeTab !== 'array' && (
               <div className="pt-3 border-t border-[var(--vxl-border-subtle)] space-y-2">
@@ -2826,6 +2916,10 @@ export const ProceduralModifiersModal: React.FC<ProceduralModifiersModalProps> =
                       dither: ditherOpts,
                       cleanup: cleanupOpts,
                       symmetry: symmetryOpts,
+                      island_taper: islandTaperOpts,
+                      flora_scatter: floraScatterOpts,
+                      terraces: terracesOpts,
+                      ivy_overgrow: ivyOvergrowOpts,
                     };
                     onAddToStack(
                       effectiveShape.id,

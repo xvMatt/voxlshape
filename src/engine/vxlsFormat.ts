@@ -283,10 +283,18 @@ async function gzipCompress(data: Uint8Array): Promise<Uint8Array | null> {
   if (typeof CompressionStream === 'undefined') return null;
   try {
     const cs = new CompressionStream('gzip');
+    const readPromise = new Response(cs.readable).arrayBuffer();
     const writer = cs.writable.getWriter();
-    await writer.write(data.slice());
-    await writer.close();
-    const buf = await new Response(cs.readable).arrayBuffer();
+    const copy = new Uint8Array(data.byteLength);
+    copy.set(data);
+    const writePromise = (async () => {
+      const CHUNK = 256 * 1024;
+      for (let off = 0; off < copy.byteLength; off += CHUNK) {
+        await writer.write(copy.subarray(off, Math.min(off + CHUNK, copy.byteLength)));
+      }
+      await writer.close();
+    })();
+    const [buf] = await Promise.all([readPromise, writePromise]);
     return new Uint8Array(buf);
   } catch {
     return null;
@@ -298,10 +306,18 @@ async function gzipDecompress(data: Uint8Array): Promise<Uint8Array> {
     throw new Error('This browser does not support gzip decompression (DecompressionStream).');
   }
   const ds = new DecompressionStream('gzip');
+  const readPromise = new Response(ds.readable).arrayBuffer();
   const writer = ds.writable.getWriter();
-  await writer.write(data.slice());
-  await writer.close();
-  const buf = await new Response(ds.readable).arrayBuffer();
+  const copy = new Uint8Array(data.byteLength);
+  copy.set(data);
+  const writePromise = (async () => {
+    const CHUNK = 256 * 1024;
+    for (let off = 0; off < copy.byteLength; off += CHUNK) {
+      await writer.write(copy.subarray(off, Math.min(off + CHUNK, copy.byteLength)));
+    }
+    await writer.close();
+  })();
+  const [buf] = await Promise.all([readPromise, writePromise]);
   return new Uint8Array(buf);
 }
 
@@ -589,16 +605,23 @@ export function exportModelToVxls(model: VoxelModel): ArrayBuffer {
  */
 export async function exportModelToVxlsAsync(
   model: VoxelModel,
-  options?: { compress?: boolean }
+  options?: { compress?: boolean; onProgress?: (pct: number, label: string) => void }
 ): Promise<ArrayBuffer> {
+  const report = options?.onProgress;
+  report?.(15, 'Packing shapes & materials…');
+  await new Promise((r) => setTimeout(r, 0));
   const { manifestBytes, rawPayloadBytes } = buildVxlsComponents(model);
   const wantCompress = options?.compress !== false;
   if (wantCompress && rawPayloadBytes.byteLength > 0) {
+    report?.(55, 'Compressing payload…');
+    await new Promise((r) => setTimeout(r, 0));
     const gz = await gzipCompress(rawPayloadBytes);
     if (gz && gz.byteLength < rawPayloadBytes.byteLength) {
+      report?.(92, 'Finalizing .vxls…');
       return packVxlsBuffer(manifestBytes, gz, VXLS_FLAG_GZIP);
     }
   }
+  report?.(92, 'Finalizing .vxls…');
   return packVxlsBuffer(manifestBytes, rawPayloadBytes, VXLS_FLAG_RAW);
 }
 

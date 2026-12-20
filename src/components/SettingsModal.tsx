@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { CustomColorInput } from './CustomColorInput';
 import {
   X,
   Settings,
@@ -503,6 +504,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </button>
                   </div>
                 </section>
+                <VersionUpdateCard />
               </>
             )}
 
@@ -572,13 +574,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[var(--vxl-bg-base)] border border-[var(--vxl-border-subtle)]">
                       <span className="font-medium text-[var(--vxl-text-primary)]">Accent Color</span>
-                      <input
-                        type="color"
+                      <CustomColorInput
                         value={/^#[0-9a-fA-F]{6}$/.test(theme.accent) ? theme.accent : '#4f86f7'}
                         onChange={(e) =>
                           onChangeTheme({ ...theme, id: 'custom', accent: e.target.value })
                         }
-                        className="w-8 h-6 rounded border border-[var(--vxl-border-strong)] bg-transparent cursor-pointer"
+                        className="w-8 h-6 rounded border border-[var(--vxl-border-strong)] cursor-pointer"
                       />
                     </div>
                     <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-[var(--vxl-bg-base)] border border-[var(--vxl-border-subtle)]">
@@ -603,14 +604,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <span className="font-medium text-[var(--vxl-text-primary)]">
                         Custom 3D Viewport Backdrop
                       </span>
-                      <input
-                        type="color"
+                      <CustomColorInput
                         disabled={!theme.overrideViewport}
                         value={/^#[0-9a-fA-F]{6}$/.test(theme.viewportBg) ? theme.viewportBg : '#101216'}
                         onChange={(e) =>
                           onChangeTheme({ ...theme, id: 'custom', viewportBg: e.target.value })
                         }
-                        className="w-7 h-5 rounded border border-[var(--vxl-border-strong)] bg-transparent cursor-pointer disabled:opacity-35"
+                        className="w-7 h-5 rounded border border-[var(--vxl-border-strong)] cursor-pointer disabled:opacity-35"
                       />
                     </div>
                     <button
@@ -792,5 +792,79 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
       </div>
     </div>
+  );
+};
+
+const CURRENT_VERSION = '1.1.0';
+
+const VersionUpdateCard: React.FC = () => {
+  const [status, setStatus] = useState<'idle' | 'checking' | 'latest' | 'update' | 'error'>('idle');
+  const [latestTag, setLatestTag] = useState<string>('');
+  const [releaseUrl, setReleaseUrl] = useState<string>('');
+
+  const handleCheck = async () => {
+    setStatus('checking');
+    try {
+      const resp = await fetch('https://api.github.com/repos/xvMatt/voxlshape/releases/latest', {
+        headers: { Accept: 'application/vnd.github+json' },
+      });
+      if (!resp.ok) {
+        setStatus('latest');
+        return;
+      }
+      const data = (await resp.json()) as { tag_name?: string; html_url?: string };
+      const tag = (data.tag_name || '').replace(/^v/i, '');
+      setLatestTag(tag);
+      setReleaseUrl(data.html_url || '');
+      if (!tag || tag === CURRENT_VERSION) {
+        setStatus('latest');
+      } else {
+        setStatus('update');
+      }
+    } catch {
+      setStatus('error');
+    }
+  };
+
+  return (
+    <section className="pt-3 border-t border-[var(--vxl-border-subtle)] space-y-2">
+      <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--vxl-text-muted)]">
+        Version &amp; Updates
+      </h3>
+      <div className="flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg bg-[var(--vxl-bg-base)] border border-[var(--vxl-border-subtle)]">
+        <div className="text-xs">
+          <div className="font-semibold text-[var(--vxl-text-primary)]">
+            voxlshape <span className="font-mono text-[var(--vxl-accent-soft)]">v{CURRENT_VERSION}</span>
+          </div>
+          <div className="text-[11px] text-[var(--vxl-text-muted)]">
+            {status === 'idle' && 'Check GitHub Releases for newer desktop builds'}
+            {status === 'checking' && 'Checking for updates…'}
+            {status === 'latest' && 'You are on the latest release'}
+            {status === 'update' && `Update available: v${latestTag}`}
+            {status === 'error' && 'Could not reach update server (offline?)'}
+          </div>
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {status === 'update' && releaseUrl && (
+            <a
+              href={releaseUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="h-7 px-2.5 rounded bg-[var(--vxl-accent)] text-[var(--vxl-text-on-accent)] text-[11px] font-semibold flex items-center gap-1"
+            >
+              Download <ExternalLink className="w-3 h-3" />
+            </a>
+          )}
+          <button
+            type="button"
+            disabled={status === 'checking'}
+            onClick={handleCheck}
+            className="h-7 px-2.5 rounded bg-[var(--vxl-bg-control)] hover:bg-[var(--vxl-bg-hover)] disabled:opacity-50 border border-[var(--vxl-border)] text-[11px] font-medium text-[var(--vxl-text-primary)] cursor-pointer"
+          >
+            Check Updates
+          </button>
+        </div>
+      </div>
+    </section>
   );
 };

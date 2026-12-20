@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { X, Palette, Trash2, Merge, RefreshCw, Sparkles } from 'lucide-react';
+import { CustomColorInput } from './CustomColorInput';
 import { PaletteSwatch, VoxelShape } from '../types/voxel';
 import {
   auditPaletteUsage,
@@ -107,11 +108,10 @@ export const PaletteAuditModal: React.FC<PaletteAuditModalProps> = ({
                 <span className="text-[var(--vxl-text-muted)]">From</span>
                 <div className="flex items-center gap-1.5">
                   <span className="font-mono">{fromColor.toUpperCase()}</span>
-                  <input
-                    type="color"
+                  <CustomColorInput
                     value={fromColor}
                     onChange={(e) => setFromColor(e.target.value)}
-                    className="w-5 h-5 cursor-pointer bg-transparent"
+                    className="w-5 h-5 cursor-pointer"
                   />
                 </div>
               </label>
@@ -119,11 +119,10 @@ export const PaletteAuditModal: React.FC<PaletteAuditModalProps> = ({
                 <span className="text-[var(--vxl-text-muted)]">To</span>
                 <div className="flex items-center gap-1.5">
                   <span className="font-mono">{toColor.toUpperCase()}</span>
-                  <input
-                    type="color"
+                  <CustomColorInput
                     value={toColor}
                     onChange={(e) => setToColor(e.target.value)}
-                    className="w-5 h-5 cursor-pointer bg-transparent"
+                    className="w-5 h-5 cursor-pointer"
                   />
                 </div>
               </label>

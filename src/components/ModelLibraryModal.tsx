@@ -15,12 +15,26 @@ import {
   Printer,
   Film,
   Sparkles,
+  Package,
 } from 'lucide-react';
 import { LibraryModelItem, VoxelModel } from '../types/voxel';
+import { MinecraftExportCard } from './MinecraftExportCard';
+
+function downloadBlobLocal(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
 
 interface ModelLibraryModalProps {
   isOpen: boolean;
   initialTab?: 'library' | 'import' | 'export';
+  model: VoxelModel;
   currentModelName: string;
   visibleShapeCount: number;
   selectedShapeName: string | null;
@@ -31,7 +45,8 @@ interface ModelLibraryModalProps {
   onOpenModelReplace: (model: VoxelModel) => void;
   onDeleteSavedModel: (id: string) => void;
   onImportFile: (file: File, mode: 'insert' | 'replace', mergePalette: boolean) => Promise<void>;
-  onExportJson: () => void;
+  onDownloadBlob?: (blob: Blob, filename: string) => void;
+  onExportVxls: (onProgress?: (pct: number, label: string) => void) => Promise<void> | void;
   onExportVox: () => void;
   onExportSeparateVoxZip: () => void;
   onExportSelectedShapeVox: () => void;
@@ -46,6 +61,7 @@ interface ModelLibraryModalProps {
 export const ModelLibraryModal: React.FC<ModelLibraryModalProps> = ({
   isOpen,
   initialTab = 'library',
+  model,
   currentModelName,
   visibleShapeCount,
   selectedShapeName,
@@ -56,7 +72,8 @@ export const ModelLibraryModal: React.FC<ModelLibraryModalProps> = ({
   onOpenModelReplace,
   onDeleteSavedModel,
   onImportFile,
-  onExportJson,
+  onDownloadBlob,
+  onExportVxls,
   onExportVox,
   onExportSeparateVoxZip,
   onExportSelectedShapeVox,
@@ -73,6 +90,7 @@ export const ModelLibraryModal: React.FC<ModelLibraryModalProps> = ({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busyExport, setBusyExport] = useState<string | null>(null);
+  const [vxlsProgress, setVxlsProgress] = useState<{ pct: number; label: string } | null>(null);
   const insertFileRef = useRef<HTMLInputElement | null>(null);
   const replaceFileRef = useRef<HTMLInputElement | null>(null);
 
@@ -350,7 +368,7 @@ export const ModelLibraryModal: React.FC<ModelLibraryModalProps> = ({
             <div className="space-y-4">
               <div className="flex items-center justify-between">
                 <p className="text-xs text-[var(--vxl-text-muted)]">
-                  Supports <span className="font-mono text-[var(--vxl-text-primary)]">.vxls</span>, lossless <span className="font-mono text-[var(--vxl-text-primary)]">.voxlshape.json</span>, and binary MagicaVoxel <span className="font-mono text-[var(--vxl-text-primary)]">.vox</span> files.
+                  Supports native <span className="font-mono text-[var(--vxl-text-primary)]">.vxls</span>, MagicaVoxel <span className="font-mono text-[var(--vxl-text-primary)]">.vox</span>, Minecraft <span className="font-mono text-[var(--vxl-text-primary)]">.litematic / .schem / .schematic</span>, and legacy <span className="font-mono text-[var(--vxl-text-primary)]">.voxlshape.json</span>.
                 </p>
                 <label className="flex items-center gap-2 text-xs text-[var(--vxl-text-muted)] cursor-pointer whitespace-nowrap">
                   <input
@@ -377,7 +395,7 @@ export const ModelLibraryModal: React.FC<ModelLibraryModalProps> = ({
                   <input
                     ref={insertFileRef}
                     type="file"
-                    accept=".vxls,.json,.voxlshape,.vox"
+                    accept=".vxls,.json,.voxlshape,.vox,.litematic,.schem,.schematic"
                     onChange={(e) => handleFilePick(e, 'insert')}
                     className="hidden"
                   />
@@ -404,7 +422,7 @@ export const ModelLibraryModal: React.FC<ModelLibraryModalProps> = ({
                   <input
                     ref={replaceFileRef}
                     type="file"
-                    accept=".vxls,.json,.voxlshape,.vox"
+                    accept=".vxls,.json,.voxlshape,.vox,.litematic,.schem,.schematic"
                     onChange={(e) => handleFilePick(e, 'replace')}
                     className="hidden"
                   />
@@ -423,6 +441,55 @@ export const ModelLibraryModal: React.FC<ModelLibraryModalProps> = ({
 
           {tab === 'export' && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              {/* 1. Native .vxls Project (Default) */}
+              <button
+                type="button"
+                disabled={busyExport !== null}
+                onClick={async () => {
+                  setBusyExport('vxls');
+                  setVxlsProgress({ pct: 8, label: 'Starting .vxls export…' });
+                  setErrorMsg(null);
+                  try {
+                    await onExportVxls((pct, label) => setVxlsProgress({ pct, label }));
+                    notify('Exported native .vxls project');
+                  } catch (err) {
+                    setErrorMsg(err instanceof Error ? err.message : 'Failed to export .vxls file.');
+                  } finally {
+                    setBusyExport(null);
+                    window.setTimeout(() => setVxlsProgress(null), 500);
+                  }
+                }}
+                className="p-4 rounded-lg bg-[var(--vxl-bg-elevated)] hover:bg-[var(--vxl-bg-control)] border border-[var(--vxl-accent-border)] disabled:opacity-60 text-left space-y-2 transition-colors cursor-pointer sm:col-span-2"
+              >
+                <div className="flex items-center justify-between">
+                  <Package className="w-5 h-5 text-[var(--vxl-accent-soft)]" />
+                  <span className="text-[10px] font-mono uppercase tracking-wider text-[var(--vxl-accent-soft)]">
+                    Default Native · .vxls
+                  </span>
+                </div>
+                <div className="text-sm font-semibold text-[var(--vxl-text-primary)]">
+                  {busyExport === 'vxls' ? 'Exporting .vxls…' : 'voxlshape Project (.vxls)'}
+                </div>
+                <p className="text-xs text-[var(--vxl-text-muted)] leading-relaxed">
+                  Compressed binary native format preserving every separate shape, group, pivot, unlimited bounds, PBR material, animation clip, and color palette.
+                </p>
+                {vxlsProgress && (
+                  <div className="pt-1 space-y-1">
+                    <div className="flex items-center justify-between text-[10px] text-[var(--vxl-text-muted)]">
+                      <span>{vxlsProgress.label}</span>
+                      <span className="font-mono tabular-nums">{vxlsProgress.pct}%</span>
+                    </div>
+                    <div className="w-full h-1.5 rounded-full bg-[var(--vxl-bg-control)] border border-[var(--vxl-border-subtle)] overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-[var(--vxl-accent)] transition-all duration-150"
+                        style={{ width: `${Math.max(4, Math.min(100, vxlsProgress.pct))}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+              </button>
+
+              {/* 2. Combined .vox */}
               <button
                 type="button"
                 onClick={() => {
@@ -443,6 +510,7 @@ export const ModelLibraryModal: React.FC<ModelLibraryModalProps> = ({
                 </p>
               </button>
 
+              {/* 3. Separate .vox (.zip) */}
               <button
                 type="button"
                 disabled={visibleShapeCount === 0}
@@ -452,7 +520,7 @@ export const ModelLibraryModal: React.FC<ModelLibraryModalProps> = ({
                     `Exported ${visibleShapeCount} separate .vox file${visibleShapeCount === 1 ? '' : 's'} (.zip)`
                   );
                 }}
-                className="p-4 rounded-lg bg-[var(--vxl-bg-elevated)] hover:bg-[var(--vxl-bg-control)] border border-[var(--vxl-accent-border)] disabled:opacity-40 text-left space-y-2 transition-colors cursor-pointer"
+                className="p-4 rounded-lg bg-[var(--vxl-bg-base)] hover:bg-[var(--vxl-bg-control)] border border-[var(--vxl-border)] disabled:opacity-40 text-left space-y-2 transition-colors cursor-pointer"
               >
                 <div className="flex items-center justify-between">
                   <Archive className="w-5 h-5 text-[var(--vxl-accent-soft)]" />
@@ -468,6 +536,7 @@ export const ModelLibraryModal: React.FC<ModelLibraryModalProps> = ({
                 </p>
               </button>
 
+              {/* 4. Selected Shape Only (.vox) */}
               <button
                 type="button"
                 disabled={!selectedShapeName}
@@ -475,7 +544,7 @@ export const ModelLibraryModal: React.FC<ModelLibraryModalProps> = ({
                   onExportSelectedShapeVox();
                   notify(`Exported "${selectedShapeName}" as .vox`);
                 }}
-                className="p-4 rounded-lg bg-[var(--vxl-bg-base)] hover:bg-[var(--vxl-bg-control)] border border-[var(--vxl-border)] disabled:opacity-40 text-left space-y-2 transition-colors cursor-pointer"
+                className="p-4 rounded-lg bg-[var(--vxl-bg-base)] hover:bg-[var(--vxl-bg-control)] border border-[var(--vxl-border)] disabled:opacity-40 text-left space-y-2 transition-colors cursor-pointer sm:col-span-2"
               >
                 <div className="flex items-center justify-between">
                   <Box className="w-5 h-5 text-[#fbbf24]" />
@@ -491,23 +560,15 @@ export const ModelLibraryModal: React.FC<ModelLibraryModalProps> = ({
                 </p>
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  onExportJson();
-                  notify('Exported .voxlshape.json project');
-                }}
-                className="p-4 rounded-lg bg-[var(--vxl-bg-base)] hover:bg-[var(--vxl-bg-control)] border border-[var(--vxl-border)] text-left space-y-2 transition-colors cursor-pointer"
-              >
-                <div className="flex items-center justify-between">
-                  <FileJson className="w-5 h-5 text-[var(--vxl-accent-soft)]" />
-                  <Download className="w-4 h-4 text-[var(--vxl-text-muted)]" />
-                </div>
-                <div className="text-sm font-semibold text-[var(--vxl-text-primary)]">voxlshape Project (.voxlshape.json)</div>
-                <p className="text-xs text-[var(--vxl-text-muted)] leading-relaxed">
-                  Lossless native format preserving every separate shape, integer position, pivot, unlimited bounds, finish, and color palette.
-                </p>
-              </button>
+              {/* 5. Minecraft Schematic (.litematic / .schem) */}
+              <div className="sm:col-span-2">
+                <MinecraftExportCard
+                  model={model}
+                  onDownloadBlob={onDownloadBlob || downloadBlobLocal}
+                  onNotify={notify}
+                  onError={setErrorMsg}
+                />
+              </div>
 
               <button
                 type="button"

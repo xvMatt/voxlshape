@@ -1910,7 +1910,7 @@ export const VoxelViewport = forwardRef<VoxelViewportHandle, VoxelViewportProps>
         const coords: Vec3[] = [];
         for (const [ox, oy, oz] of offsets) {
           const base: Vec3 = [anchor[0] + ox, anchor[1] + oy, anchor[2] + oz];
-          const syms = getSymmetricCoords(base, hit.shape.pivot, brush.symmetry);
+          const syms = getSymmetricCoords(base, hit.shape.pivot, brush.symmetry, brush.radialSymmetry ?? 1);
           for (const c of syms) {
             if (onlyExistingPreview && !hit.shape.voxels[voxelKey(c[0], c[1], c[2])]) {
               continue;
@@ -2032,7 +2032,7 @@ export const VoxelViewport = forwardRef<VoxelViewportHandle, VoxelViewportProps>
 
         for (const [ox, oy, oz] of offsets) {
           const base: Vec3 = [anchor[0] + ox, anchor[1] + oy, anchor[2] + oz];
-          const syms = getSymmetricCoords(base, hit.shape.pivot, brush.symmetry);
+          const syms = getSymmetricCoords(base, hit.shape.pivot, brush.symmetry, brush.radialSymmetry ?? 1);
 
           for (const [vx, vy, vz] of syms) {
             const k = voxelKey(vx, vy, vz);

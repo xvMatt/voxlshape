@@ -31,6 +31,13 @@ import {
   generateTextOrImageVoxels,
   generateWaterVoxels,
 } from './extraGenerators';
+import {
+  generateBrickWallVoxels,
+  generateCrystalClusterVoxels,
+  generateIslandVoxels,
+  generateMushroomClusterVoxels,
+  generateRuinTowerVoxels,
+} from './v11Generators';
 
 export {
   BRIDGE_PRESETS,
@@ -247,6 +254,11 @@ export const SHAPE_PRIMITIVES: ShapePrimitiveMeta[] = [
   { type: 'octahedron', label: 'Gem / Shard', category: 'Organic & Detail', defaultSize: [7, 11, 7], supportsHollow: false },
   { type: 'star', label: 'Star / Gear', category: 'Organic & Detail', defaultSize: [11, 3, 11], supportsHollow: false },
   { type: 'rock', label: 'Organic Rock', category: 'Organic & Detail', defaultSize: [11, 8, 11], supportsHollow: false },
+  { type: 'island', label: 'Sky Island', category: 'Organic & Detail', defaultSize: [24, 18, 24], supportsHollow: false },
+  { type: 'brick_wall', label: 'Brick Wall Ruin', category: 'Architectural', defaultSize: [20, 12, 4], supportsHollow: false },
+  { type: 'ruin_tower', label: 'Ruined Tower', category: 'Architectural', defaultSize: [16, 24, 16], supportsHollow: false },
+  { type: 'mushroom_cluster', label: 'Mushrooms', category: 'Organic & Detail', defaultSize: [16, 16, 16], supportsHollow: false },
+  { type: 'crystal_cluster', label: 'Crystal Cluster', category: 'Organic & Detail', defaultSize: [14, 18, 14], supportsHollow: false },
   { type: 'empty', label: 'Single Seed', category: 'Basic', defaultSize: [1, 1, 1], supportsHollow: false },
 ];
 
@@ -798,6 +810,21 @@ export function generateShapeVoxels(params: ShapeGeneratorParams): Record<string
   }
   if (type === 'prop') {
     return generatePropVoxels(params);
+  }
+  if (type === 'island') {
+    return generateIslandVoxels(params);
+  }
+  if (type === 'brick_wall') {
+    return generateBrickWallVoxels(params);
+  }
+  if (type === 'ruin_tower') {
+    return generateRuinTowerVoxels(params);
+  }
+  if (type === 'mushroom_cluster') {
+    return generateMushroomClusterVoxels(params);
+  }
+  if (type === 'crystal_cluster') {
+    return generateCrystalClusterVoxels(params);
   }
 
   const cx = (W - 1) / 2;

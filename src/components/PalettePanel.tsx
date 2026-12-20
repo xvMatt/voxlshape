@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { CustomColorInput } from './CustomColorInput';
 import {
   Dices,
   Lock,
@@ -153,29 +154,22 @@ export const PalettePanel: React.FC<PalettePanelProps> = ({
         </div>
 
         <div className="flex items-center gap-2">
-          <label className="relative w-9 h-9 rounded-md border border-[var(--vxl-border-strong)] shrink-0 cursor-pointer overflow-hidden">
-            <input
-              type="color"
-              value={activeColor}
-              onChange={(e) => {
-                const nextHex = e.target.value.toLowerCase();
-                if (paletteLinked && onUpdateLinkedSwatch && nextHex !== activeColor.toLowerCase()) {
-                  const sw = palette.find((p) => p.hex.toLowerCase() === activeColor.toLowerCase());
-                  if (sw) {
-                    onUpdateLinkedSwatch(sw.id, sw.hex, nextHex);
-                    return;
-                  }
+          <CustomColorInput
+            value={activeColor}
+            onChange={(e) => {
+              const nextHex = e.target.value.toLowerCase();
+              if (paletteLinked && onUpdateLinkedSwatch && nextHex !== activeColor.toLowerCase()) {
+                const sw = palette.find((p) => p.hex.toLowerCase() === activeColor.toLowerCase());
+                if (sw) {
+                  onUpdateLinkedSwatch(sw.id, sw.hex, nextHex);
+                  return;
                 }
-                onSelectColor(nextHex);
-              }}
-              className="absolute inset-0 opacity-0 w-full h-full cursor-pointer"
-              aria-label="Pick custom color"
-            />
-            <span
-              className="block w-full h-full"
-              style={{ backgroundColor: activeColor }}
-            />
-          </label>
+              }
+              onSelectColor(nextHex);
+            }}
+            className="w-9 h-9 rounded-md border border-[var(--vxl-border-strong)] shrink-0 cursor-pointer"
+            aria-label="Pick custom color"
+          />
           <input
             type="text"
             value={hexDraft}

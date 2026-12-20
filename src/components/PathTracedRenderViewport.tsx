@@ -1,8 +1,10 @@
 import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
 import { Vec3, VoxelMaterial, VoxelShape } from '../types/voxel';
 import {
+  BRICK_SIZE,
   PackedVoxelVolume,
   packSceneToVoxelVolume,
   raycastPackedVolume,
@@ -13,6 +15,13 @@ export interface PathTracedRenderHandle {
   savePng: () => string | null;
   resetSamples: () => void;
   getCameraState: () => { position: Vec3; target: Vec3 } | null;
+  loadHdriFile: (file: File) => Promise<boolean>;
+  clearHdri: () => void;
+  exportTurntable: (
+    frames: number,
+    sppPerFrame: number,
+    onProgress?: (frame: number, total: number) => void
+  ) => Promise<string | null>;
 }
 
 interface PathTracedRenderViewportProps {
@@ -39,6 +48,359 @@ void main() {
 }
 `;
 
+// Shared drift-free Amanatides-Woo DDA with 4x4x4 coarse brickmap empty-space skipping
+const SHARED_TRACE_GLSL = /* glsl */ `
+uniform sampler3D uVolume;
+uniform sampler3D uBrickMap;
+uniform sampler2D uMatLut;
+
+uniform vec3 uVolOrigin;
+uniform ivec3 uVolDims;
+uniform ivec3 uBrickDims;
+uniform float uCellSize;
+
+uniform int uGroundEnabled;
+uniform float uGroundY;
+uniform vec3 uGroundColor;
+uniform float uGroundRoughness;
+uniform float uGroundReflectivity;
+
+vec3 srgbToLinear(vec3 c) {
+  c = max(c, vec3(0.0));
+  vec3 lo = c / 12.92;
+  vec3 hi = pow(max((c + 0.055) / 1.055, vec3(0.0001)), vec3(2.4));
+  return mix(lo, hi, step(vec3(0.04045), c));
+}
+
+vec3 safeNormalize(vec3 v, vec3 fallback) {
+  float lenSq = dot(v, v);
+  return lenSq > 1e-10 ? v * inversesqrt(lenSq) : fallback;
+}
+
+vec3 dominantAxisNormal(vec3 d) {
+  vec3 a = abs(d);
+  if (a.x >= a.y && a.x >= a.z) return vec3(d.x >= 0.0 ? 1.0 : -1.0, 0.0, 0.0);
+  if (a.y >= a.z) return vec3(0.0, d.y >= 0.0 ? 1.0 : -1.0, 0.0);
+  return vec3(0.0, 0.0, d.z >= 0.0 ? 1.0 : -1.0);
+}
+
+struct HitInfo {
+  bool hit;
+  bool isGround;
+  float t;
+  vec3 normal;
+  vec3 albedo;
+  float roughness;
+  float metalness;
+  float opacity;
+  float emission;
+  float clearcoat;
+  float ior;
+  int matSlot;
+  ivec3 cell;
+  int hitAxis;
+};
+
+bool brickOccupied(ivec3 cell) {
+  ivec3 b = cell >> 2;
+  if (b.x < 0 || b.y < 0 || b.z < 0 || b.x >= uBrickDims.x || b.y >= uBrickDims.y || b.z >= uBrickDims.z) {
+    return false;
+  }
+  return texelFetch(uBrickMap, b, 0).r > 0.5;
+}
+
+HitInfo traceScene(vec3 ro, vec3 rd, int ignoreMatSlot, bool insideGlass) {
+  HitInfo info;
+  info.hit = false;
+  info.isGround = false;
+  info.t = 1e9;
+  info.normal = vec3(0.0, 1.0, 0.0);
+  info.albedo = vec3(0.0);
+  info.roughness = 0.8;
+  info.metalness = 0.0;
+  info.opacity = 1.0;
+  info.emission = 0.0;
+  info.clearcoat = 0.0;
+  info.ior = 1.5;
+  info.matSlot = 0;
+  info.cell = ivec3(0);
+  info.hitAxis = -1;
+
+  // Test infinite ground plane first (uGroundColor is already linear from THREE.Color)
+  if (uGroundEnabled == 1 && !insideGlass && rd.y < -1e-5) {
+    float tg = (uGroundY - ro.y) / rd.y;
+    if (tg > 0.001 && tg < info.t) {
+      info.hit = true;
+      info.isGround = true;
+      info.t = tg;
+      info.normal = vec3(0.0, 1.0, 0.0);
+      info.albedo = max(uGroundColor, vec3(0.0));
+      info.roughness = uGroundRoughness;
+      info.metalness = 0.0;
+      info.clearcoat = uGroundReflectivity;
+      info.opacity = 1.0;
+      info.emission = 0.0;
+      info.ior = 1.45;
+    }
+  }
+
+  vec3 gRo = (ro - uVolOrigin) / uCellSize;
+  vec3 fDims = vec3(uVolDims);
+
+  const float AXIS_EPS = 1e-7;
+  const float INF_T = 1e20;
+  float tEnter = 0.0;
+  float tExit = INF_T;
+  int enterAxis = -1;
+
+  if (abs(rd.x) > AXIS_EPS) {
+    float inv = 1.0 / rd.x;
+    float ta = (0.0 - gRo.x) * inv;
+    float tb = (fDims.x - gRo.x) * inv;
+    float t0 = min(ta, tb);
+    float t1 = max(ta, tb);
+    if (t0 > tEnter) { tEnter = t0; enterAxis = 0; }
+    tExit = min(tExit, t1);
+  } else if (gRo.x < 0.0 || gRo.x > fDims.x) {
+    tExit = -1.0;
+  }
+
+  if (abs(rd.y) > AXIS_EPS) {
+    float inv = 1.0 / rd.y;
+    float ta = (0.0 - gRo.y) * inv;
+    float tb = (fDims.y - gRo.y) * inv;
+    float t0 = min(ta, tb);
+    float t1 = max(ta, tb);
+    if (t0 > tEnter) { tEnter = t0; enterAxis = 1; }
+    tExit = min(tExit, t1);
+  } else if (gRo.y < 0.0 || gRo.y > fDims.y) {
+    tExit = -1.0;
+  }
+
+  if (abs(rd.z) > AXIS_EPS) {
+    float inv = 1.0 / rd.z;
+    float ta = (0.0 - gRo.z) * inv;
+    float tb = (fDims.z - gRo.z) * inv;
+    float t0 = min(ta, tb);
+    float t1 = max(ta, tb);
+    if (t0 > tEnter) { tEnter = t0; enterAxis = 2; }
+    tExit = min(tExit, t1);
+  } else if (gRo.z < 0.0 || gRo.z > fDims.z) {
+    tExit = -1.0;
+  }
+
+  if (tEnter <= tExit && tExit > 0.0) {
+    vec3 p = clamp(gRo + rd * tEnter, vec3(0.0), fDims - vec3(1e-4));
+    ivec3 cell = clamp(ivec3(floor(p)), ivec3(0), uVolDims - ivec3(1));
+
+    ivec3 stepDir = ivec3(
+      rd.x >= 0.0 ? 1 : -1,
+      rd.y >= 0.0 ? 1 : -1,
+      rd.z >= 0.0 ? 1 : -1
+    );
+
+    vec3 nextBound = vec3(cell) + vec3(
+      stepDir.x > 0 ? 1.0 : 0.0,
+      stepDir.y > 0 ? 1.0 : 0.0,
+      stepDir.z > 0 ? 1.0 : 0.0
+    );
+
+    vec3 tMax = vec3(
+      abs(rd.x) > AXIS_EPS ? max(0.0, (nextBound.x - p.x) / rd.x) : INF_T,
+      abs(rd.y) > AXIS_EPS ? max(0.0, (nextBound.y - p.y) / rd.y) : INF_T,
+      abs(rd.z) > AXIS_EPS ? max(0.0, (nextBound.z - p.z) / rd.z) : INF_T
+    );
+    vec3 tDelta = vec3(
+      abs(rd.x) > AXIS_EPS ? abs(1.0 / rd.x) : INF_T,
+      abs(rd.y) > AXIS_EPS ? abs(1.0 / rd.y) : INF_T,
+      abs(rd.z) > AXIS_EPS ? abs(1.0 / rd.z) : INF_T
+    );
+
+    int lastAxis = enterAxis;
+    vec3 lastNormal = vec3(0.0);
+    if (enterAxis == 0) lastNormal = vec3(-float(stepDir.x), 0.0, 0.0);
+    else if (enterAxis == 1) lastNormal = vec3(0.0, -float(stepDir.y), 0.0);
+    else if (enterAxis == 2) lastNormal = vec3(0.0, 0.0, -float(stepDir.z));
+
+    int maxSteps = uVolDims.x + uVolDims.y + uVolDims.z + 24;
+    float curT = tEnter;
+
+    for (int i = 0; i < 820; i++) {
+      if (i >= maxSteps) break;
+      if (curT * uCellSize > info.t) break;
+      if (cell.x < 0 || cell.y < 0 || cell.z < 0 || cell.x >= uVolDims.x || cell.y >= uVolDims.y || cell.z >= uVolDims.z) {
+        break;
+      }
+
+      // Coarse 4x4x4 empty-brick skip (zero visual loss, huge speedup in open air)
+      if (!insideGlass && !brickOccupied(cell)) {
+        ivec3 b = cell >> 2;
+        vec3 bBound = vec3(
+          stepDir.x > 0 ? float((b.x + 1) * ${BRICK_SIZE}) : float(b.x * ${BRICK_SIZE}),
+          stepDir.y > 0 ? float((b.y + 1) * ${BRICK_SIZE}) : float(b.y * ${BRICK_SIZE}),
+          stepDir.z > 0 ? float((b.z + 1) * ${BRICK_SIZE}) : float(b.z * ${BRICK_SIZE})
+        );
+        float tx = abs(rd.x) > AXIS_EPS ? (bBound.x - gRo.x) / rd.x : INF_T;
+        float ty = abs(rd.y) > AXIS_EPS ? (bBound.y - gRo.y) / rd.y : INF_T;
+        float tz = abs(rd.z) > AXIS_EPS ? (bBound.z - gRo.z) / rd.z : INF_T;
+        float tExitBrick = min(tx, min(ty, tz));
+        if (tExitBrick > curT + 1e-4) {
+          int exitAxis = 2;
+          if (tx <= ty && tx <= tz) exitAxis = 0;
+          else if (ty <= tz) exitAxis = 1;
+          curT = tExitBrick;
+          if (exitAxis == 0) {
+            cell.x = stepDir.x > 0 ? (b.x + 1) * ${BRICK_SIZE} : b.x * ${BRICK_SIZE} - 1;
+            lastAxis = 0;
+            lastNormal = vec3(-float(stepDir.x), 0.0, 0.0);
+          } else if (exitAxis == 1) {
+            cell.y = stepDir.y > 0 ? (b.y + 1) * ${BRICK_SIZE} : b.y * ${BRICK_SIZE} - 1;
+            lastAxis = 1;
+            lastNormal = vec3(0.0, -float(stepDir.y), 0.0);
+          } else {
+            cell.z = stepDir.z > 0 ? (b.z + 1) * ${BRICK_SIZE} : b.z * ${BRICK_SIZE} - 1;
+            lastAxis = 2;
+            lastNormal = vec3(0.0, 0.0, -float(stepDir.z));
+          }
+          vec3 np = gRo + rd * curT;
+          // Re-anchor voxel cell & tMax cleanly along the non-exit axes
+          if (exitAxis != 0) cell.x = clamp(int(floor(np.x)), 0, uVolDims.x - 1);
+          if (exitAxis != 1) cell.y = clamp(int(floor(np.y)), 0, uVolDims.y - 1);
+          if (exitAxis != 2) cell.z = clamp(int(floor(np.z)), 0, uVolDims.z - 1);
+          vec3 nb = vec3(cell) + vec3(
+            stepDir.x > 0 ? 1.0 : 0.0,
+            stepDir.y > 0 ? 1.0 : 0.0,
+            stepDir.z > 0 ? 1.0 : 0.0
+          );
+          tMax = vec3(
+            abs(rd.x) > AXIS_EPS ? max(0.0, (nb.x - gRo.x) / rd.x - tEnter) : INF_T,
+            abs(rd.y) > AXIS_EPS ? max(0.0, (nb.y - gRo.y) / rd.y - tEnter) : INF_T,
+            abs(rd.z) > AXIS_EPS ? max(0.0, (nb.z - gRo.z) / rd.z - tEnter) : INF_T
+          );
+          continue;
+        }
+      }
+
+      vec4 vox = texelFetch(uVolume, cell, 0);
+      int slot = int(floor(vox.a * 255.0 + 0.5));
+      bool hitSolid = slot > 0 && (insideGlass ? (slot != ignoreMatSlot) : true);
+      if (insideGlass && slot == 0) {
+        float exactT = curT;
+        if (lastAxis == 0 && abs(rd.x) > AXIS_EPS) {
+          exactT = (float(cell.x) + (lastNormal.x > 0.0 ? 1.0 : 0.0) - gRo.x) / rd.x;
+        } else if (lastAxis == 1 && abs(rd.y) > AXIS_EPS) {
+          exactT = (float(cell.y) + (lastNormal.y > 0.0 ? 1.0 : 0.0) - gRo.y) / rd.y;
+        } else if (lastAxis == 2 && abs(rd.z) > AXIS_EPS) {
+          exactT = (float(cell.z) + (lastNormal.z > 0.0 ? 1.0 : 0.0) - gRo.z) / rd.z;
+        }
+        info.hit = true;
+        info.isGround = false;
+        info.t = max(0.0, exactT) * uCellSize;
+        info.normal = lastAxis >= 0 ? lastNormal : dominantAxisNormal(-rd);
+        info.matSlot = 0;
+        info.opacity = 1.0;
+        info.cell = cell;
+        info.hitAxis = lastAxis;
+        break;
+      }
+
+      if (hitSolid) {
+        float exactT = curT;
+        if (lastAxis == 0 && abs(rd.x) > AXIS_EPS) {
+          exactT = (float(cell.x) + (lastNormal.x > 0.0 ? 1.0 : 0.0) - gRo.x) / rd.x;
+        } else if (lastAxis == 1 && abs(rd.y) > AXIS_EPS) {
+          exactT = (float(cell.y) + (lastNormal.y > 0.0 ? 1.0 : 0.0) - gRo.y) / rd.y;
+        } else if (lastAxis == 2 && abs(rd.z) > AXIS_EPS) {
+          exactT = (float(cell.z) + (lastNormal.z > 0.0 ? 1.0 : 0.0) - gRo.z) / rd.z;
+        }
+        vec4 m0 = texelFetch(uMatLut, ivec2(slot, 0), 0);
+        vec4 m1 = texelFetch(uMatLut, ivec2(slot, 1), 0);
+        info.hit = true;
+        info.isGround = false;
+        info.t = max(0.0, exactT) * uCellSize;
+        info.normal = lastAxis >= 0 ? lastNormal : dominantAxisNormal(-rd);
+        info.albedo = srgbToLinear(vox.rgb);
+        info.roughness = max(0.02, m0.r);
+        info.metalness = m0.g;
+        info.opacity = m0.b;
+        info.emission = m0.a * 4.0;
+        info.clearcoat = m1.r;
+        info.ior = 1.0 + m1.g * 1.5;
+        info.matSlot = slot;
+        info.cell = cell;
+        info.hitAxis = lastAxis;
+        break;
+      }
+
+      if (tMax.x < tMax.y) {
+        if (tMax.x < tMax.z) {
+          curT = tEnter + tMax.x;
+          tMax.x += tDelta.x;
+          cell.x += stepDir.x;
+          lastAxis = 0;
+          lastNormal = vec3(-float(stepDir.x), 0.0, 0.0);
+        } else {
+          curT = tEnter + tMax.z;
+          tMax.z += tDelta.z;
+          cell.z += stepDir.z;
+          lastAxis = 2;
+          lastNormal = vec3(0.0, 0.0, -float(stepDir.z));
+        }
+      } else {
+        if (tMax.y < tMax.z) {
+          curT = tEnter + tMax.y;
+          tMax.y += tDelta.y;
+          cell.y += stepDir.y;
+          lastAxis = 1;
+          lastNormal = vec3(0.0, -float(stepDir.y), 0.0);
+        } else {
+          curT = tEnter + tMax.z;
+          tMax.z += tDelta.z;
+          cell.z += stepDir.z;
+          lastAxis = 2;
+          lastNormal = vec3(0.0, 0.0, -float(stepDir.z));
+        }
+      }
+    }
+  }
+
+  return info;
+}
+`;
+
+// Single-pass normal + depth guide buffer for edge-preserving denoising
+const GUIDE_FRAG = /* glsl */ `
+precision highp float;
+precision highp int;
+precision highp sampler3D;
+
+out vec4 fragColor;
+
+uniform vec2 uResolution;
+uniform vec3 uCamPos;
+uniform vec3 uCamForward;
+uniform vec3 uCamRight;
+uniform vec3 uCamUp;
+uniform float uFovTan;
+
+${SHARED_TRACE_GLSL}
+
+void main() {
+  vec2 ndc = (gl_FragCoord.xy / uResolution) * 2.0 - 1.0;
+  float aspect = uResolution.x / max(1.0, uResolution.y);
+  vec3 rd = safeNormalize(
+    uCamForward + uCamRight * (ndc.x * aspect * uFovTan) + uCamUp * (ndc.y * uFovTan),
+    uCamForward
+  );
+  HitInfo hit = traceScene(uCamPos, rd, 0, false);
+  if (!hit.hit) {
+    fragColor = vec4(0.0, 0.0, 0.0, 1e6);
+  } else {
+    fragColor = vec4(hit.normal, hit.t);
+  }
+}
+`;
+
 const PATHTRACE_FRAG = /* glsl */ `
 precision highp float;
 precision highp int;
@@ -47,15 +409,13 @@ precision highp sampler3D;
 in vec2 vUv;
 out vec4 fragColor;
 
-uniform sampler3D uVolume;
-uniform sampler2D uMatLut;
 uniform sampler2D uPrevAccum;
+uniform sampler2D uHdriMap;
+uniform int uUseHdri;
+uniform float uHdriIntensity;
+uniform float uHdriRotation;
 
 uniform vec2 uResolution;
-uniform vec3 uVolOrigin;
-uniform ivec3 uVolDims;
-uniform float uCellSize;
-
 uniform vec3 uCamPos;
 uniform vec3 uCamForward;
 uniform vec3 uCamRight;
@@ -72,18 +432,13 @@ uniform vec3 uSkyHorizon;
 uniform float uSkyIntensity;
 uniform float uEmissiveBoost;
 uniform int uBounces;
-
-uniform int uGroundEnabled;
-uniform float uGroundY;
-uniform vec3 uGroundColor;
-uniform float uGroundRoughness;
-uniform float uGroundReflectivity;
 uniform float uFogDensity;
 
 uniform int uSampleIndex;
 uniform float uSeed;
 
-// Fast 32-bit PCG hash RNG (zero float-precision loss, zero correlation)
+${SHARED_TRACE_GLSL}
+
 uint rngState;
 uint pcgHash(uint v) {
   uint state = v * 747796405u + 2891336453u;
@@ -102,32 +457,32 @@ float rand() {
   return float(word) / 4294967295.0;
 }
 
-vec3 srgbToLinear(vec3 c) {
-  c = max(c, vec3(0.0));
-  vec3 lo = c / 12.92;
-  vec3 hi = pow(max((c + 0.055) / 1.055, vec3(0.0001)), vec3(2.4));
-  return mix(lo, hi, step(vec3(0.04045), c));
-}
-
 vec3 sampleSky(vec3 dir, bool includeSunDisk) {
-  float horizonGlow = pow(max(1.0 - clamp(abs(dir.y), 0.0, 1.0), 1e-5), 4.0);
-  vec3 grad = mix(uSkyHorizon, uSkyTop, pow(max(clamp(dir.y, 0.0, 1.0), 1e-5), 0.55));
-  if (dir.y < 0.0) {
-    grad = mix(uSkyHorizon * 0.55, uSkyHorizon * 0.22, clamp(-dir.y * 2.0, 0.0, 1.0));
+  vec3 col;
+  if (uUseHdri == 1) {
+    float phi = atan(dir.z, dir.x) + uHdriRotation;
+    float u = fract(phi / 6.28318530718 + 0.5);
+    float v = clamp(acos(clamp(dir.y, -1.0, 1.0)) / 3.14159265359, 0.001, 0.999);
+    col = texture(uHdriMap, vec2(u, 1.0 - v)).rgb * uHdriIntensity;
+  } else {
+    float horizonGlow = pow(max(1.0 - clamp(abs(dir.y), 0.0, 1.0), 1e-5), 4.0);
+    vec3 grad = mix(uSkyHorizon, uSkyTop, pow(max(clamp(dir.y, 0.0, 1.0), 1e-5), 0.55));
+    if (dir.y < 0.0) {
+      grad = mix(uSkyHorizon * 0.55, uSkyHorizon * 0.22, clamp(-dir.y * 2.0, 0.0, 1.0));
+    }
+    col = grad * uSkyIntensity + uSunColor * horizonGlow * 0.04 * uSkyIntensity;
   }
-  vec3 col = grad * uSkyIntensity + uSunColor * horizonGlow * 0.04 * uSkyIntensity;
-  // Only include the sharp sun disk on camera / sharp mirror-glass rays so we never double-count NEE direct sun
   if (includeSunDisk) {
     float sd = max(0.0, dot(dir, uSunDir));
     float sunDisk = smoothstep(1.0 - max(0.0005, uSunSoftness * 0.045), 1.0, sd);
     col += uSunColor * sunDisk * 2.5;
   }
-  return col;
+  return max(col, vec3(0.0));
 }
 
 void buildOrthonormalBasis(vec3 n, out vec3 t, out vec3 b) {
   vec3 up = abs(n.y) < 0.999 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-  t = normalize(cross(up, n));
+  t = safeNormalize(cross(up, n), vec3(1.0, 0.0, 0.0));
   b = cross(n, t);
 }
 
@@ -139,193 +494,43 @@ vec3 sampleCosineHemisphere(vec3 n) {
   vec3 localDir = vec3(cos(phi) * sq, sin(phi) * sq, sqrt(max(0.0, 1.0 - r2)));
   vec3 t, b;
   buildOrthonormalBasis(n, t, b);
-  return normalize(t * localDir.x + b * localDir.y + n * localDir.z);
+  return safeNormalize(t * localDir.x + b * localDir.y + n * localDir.z, n);
 }
 
 vec3 sampleCone(vec3 dir, float radius) {
+  if (radius <= 1e-5) return safeNormalize(dir, vec3(0.0, 1.0, 0.0));
   vec3 t, b;
   buildOrthonormalBasis(dir, t, b);
   float r = radius * sqrt(rand());
   float a = 6.28318530718 * rand();
-  return normalize(dir + (t * cos(a) + b * sin(a)) * r);
+  return safeNormalize(dir + (t * cos(a) + b * sin(a)) * r, dir);
 }
 
-struct HitInfo {
-  bool hit;
-  bool isGround;
-  float t;
-  vec3 normal;
-  vec3 albedo;
-  float roughness;
-  float metalness;
-  float opacity;
-  float emission;
-  float clearcoat;
-  float ior;
-  int matSlot;
-};
-
-vec4 fetchVoxel(ivec3 c) {
-  if (c.x < 0 || c.y < 0 || c.z < 0 || c.x >= uVolDims.x || c.y >= uVolDims.y || c.z >= uVolDims.z) {
-    return vec4(0.0);
+vec3 faceOffsetOrigin(HitInfo hit, vec3 hitPos, vec3 n, float intoCell) {
+  if (hit.isGround) {
+    return hitPos + vec3(0.0, max(0.002, 0.003 * uCellSize), 0.0);
   }
-  return texelFetch(uVolume, c, 0);
-}
-
-HitInfo traceScene(vec3 ro, vec3 rd, int ignoreMatSlot, bool insideGlass) {
-  HitInfo info;
-  info.hit = false;
-  info.isGround = false;
-  info.t = 1e9;
-  info.normal = vec3(0.0, 1.0, 0.0);
-  info.albedo = vec3(0.0);
-  info.roughness = 0.8;
-  info.metalness = 0.0;
-  info.opacity = 1.0;
-  info.emission = 0.0;
-  info.clearcoat = 0.0;
-  info.ior = 1.5;
-  info.matSlot = 0;
-
-  // Test infinite ground plane first
-  if (uGroundEnabled == 1 && !insideGlass && rd.y < -1e-5) {
-    float tg = (uGroundY - ro.y) / rd.y;
-    if (tg > 0.001 && tg < info.t) {
-      info.hit = true;
-      info.isGround = true;
-      info.t = tg;
-      info.normal = vec3(0.0, 1.0, 0.0);
-      info.albedo = srgbToLinear(uGroundColor);
-      info.roughness = uGroundRoughness;
-      info.metalness = 0.0;
-      info.clearcoat = uGroundReflectivity;
-      info.opacity = 1.0;
-      info.emission = 0.0;
-      info.ior = 1.45;
-    }
+  if (hit.hitAxis < 0) {
+    return hitPos + n * max(0.004, 0.004 * uCellSize);
   }
-
-  // Convert ray to volume grid space
-  vec3 gRo = (ro - uVolOrigin) / uCellSize;
-  vec3 gRd = rd;
-  vec3 safeRd = vec3(
-    abs(gRd.x) > 1e-6 ? gRd.x : (gRd.x >= 0.0 ? 1e-6 : -1e-6),
-    abs(gRd.y) > 1e-6 ? gRd.y : (gRd.y >= 0.0 ? 1e-6 : -1e-6),
-    abs(gRd.z) > 1e-6 ? gRd.z : (gRd.z >= 0.0 ? 1e-6 : -1e-6)
-  );
-  vec3 safeInv = 1.0 / safeRd;
-  vec3 fDims = vec3(uVolDims);
-
-  vec3 t0 = (vec3(0.0) - gRo) * safeInv;
-  vec3 t1 = (fDims - gRo) * safeInv;
-  vec3 tMinV = min(t0, t1);
-  vec3 tMaxV = max(t0, t1);
-  float tEnter = max(0.0, max(tMinV.x, max(tMinV.y, tMinV.z)));
-  float tExit = min(tMaxV.x, min(tMaxV.y, tMaxV.z));
-
-  if (tEnter <= tExit && tExit > 0.0) {
-    float startT = tEnter + 0.0005;
-    vec3 p = gRo + gRd * startT;
-    ivec3 cell = clamp(ivec3(floor(p)), ivec3(0), uVolDims - ivec3(1));
-
-    ivec3 stepDir = ivec3(sign(gRd));
-    if (stepDir.x == 0) stepDir.x = 1;
-    if (stepDir.y == 0) stepDir.y = 1;
-    if (stepDir.z == 0) stepDir.z = 1;
-
-    vec3 nextBound = vec3(cell) + vec3(
-      gRd.x >= 0.0 ? 1.0 : 0.0,
-      gRd.y >= 0.0 ? 1.0 : 0.0,
-      gRd.z >= 0.0 ? 1.0 : 0.0
-    );
-    vec3 tMax = (nextBound - p) * safeInv;
-    vec3 tDelta = abs(safeInv);
-
-    // Initial face normal if starting outside AABB
-    vec3 lastNormal = vec3(0.0);
-    if (tEnter > 0.0) {
-      if (tMinV.x >= tMinV.y && tMinV.x >= tMinV.z) lastNormal = vec3(-float(stepDir.x), 0.0, 0.0);
-      else if (tMinV.y >= tMinV.z) lastNormal = vec3(0.0, -float(stepDir.y), 0.0);
-      else lastNormal = vec3(0.0, 0.0, -float(stepDir.z));
-    }
-
-    int maxSteps = uVolDims.x + uVolDims.y + uVolDims.z + 12;
-    float curT = startT;
-
-    for (int i = 0; i < 420; i++) {
-      if (i >= maxSteps) break;
-      if (curT * uCellSize > info.t) break;
-      if (cell.x < 0 || cell.y < 0 || cell.z < 0 || cell.x >= uVolDims.x || cell.y >= uVolDims.y || cell.z >= uVolDims.z) {
-        break;
-      }
-
-      vec4 vox = texelFetch(uVolume, cell, 0);
-      int slot = int(floor(vox.a * 255.0 + 0.5));
-      bool hitSolid = slot > 0 && (insideGlass ? (slot != ignoreMatSlot) : true);
-      if (insideGlass && slot == 0) {
-        // Exited glass block into air!
-        info.hit = true;
-        info.isGround = false;
-        info.t = curT * uCellSize;
-        info.normal = lastNormal;
-        info.matSlot = 0;
-        info.opacity = 1.0;
-        break;
-      }
-
-      if (hitSolid) {
-        vec4 m0 = texelFetch(uMatLut, ivec2(slot, 0), 0);
-        vec4 m1 = texelFetch(uMatLut, ivec2(slot, 1), 0);
-        info.hit = true;
-        info.isGround = false;
-        info.t = curT * uCellSize;
-        info.normal = length(lastNormal) > 0.1 ? lastNormal : -sign(gRd);
-        info.albedo = srgbToLinear(vox.rgb);
-        info.roughness = max(0.02, m0.r);
-        info.metalness = m0.g;
-        info.opacity = m0.b;
-        info.emission = m0.a * 4.0;
-        info.clearcoat = m1.r;
-        info.ior = 1.0 + m1.g * 1.5;
-        info.matSlot = slot;
-        break;
-      }
-
-      if (tMax.x < tMax.y) {
-        if (tMax.x < tMax.z) {
-          curT = startT + tMax.x;
-          tMax.x += tDelta.x;
-          cell.x += stepDir.x;
-          lastNormal = vec3(-float(stepDir.x), 0.0, 0.0);
-        } else {
-          curT = startT + tMax.z;
-          tMax.z += tDelta.z;
-          cell.z += stepDir.z;
-          lastNormal = vec3(0.0, 0.0, -float(stepDir.z));
-        }
-      } else {
-        if (tMax.y < tMax.z) {
-          curT = startT + tMax.y;
-          tMax.y += tDelta.y;
-          cell.y += stepDir.y;
-          lastNormal = vec3(0.0, -float(stepDir.y), 0.0);
-        } else {
-          curT = startT + tMax.z;
-          tMax.z += tDelta.z;
-          cell.z += stepDir.z;
-          lastNormal = vec3(0.0, 0.0, -float(stepDir.z));
-        }
-      }
-    }
+  vec3 gHit = (hitPos - uVolOrigin) / uCellSize;
+  vec3 gPos = clamp(gHit, vec3(hit.cell) + vec3(0.002), vec3(hit.cell) + vec3(0.998));
+  if (hit.hitAxis == 0) {
+    float f = n.x > 0.0 ? (intoCell < 0.0 ? 1.002 : 0.998) : (intoCell < 0.0 ? -0.002 : 0.002);
+    gPos.x = float(hit.cell.x) + f;
+  } else if (hit.hitAxis == 1) {
+    float f = n.y > 0.0 ? (intoCell < 0.0 ? 1.002 : 0.998) : (intoCell < 0.0 ? -0.002 : 0.002);
+    gPos.y = float(hit.cell.y) + f;
+  } else {
+    float f = n.z > 0.0 ? (intoCell < 0.0 ? 1.002 : 0.998) : (intoCell < 0.0 ? -0.002 : 0.002);
+    gPos.z = float(hit.cell.z) + f;
   }
-
-  return info;
+  return uVolOrigin + gPos * uCellSize;
 }
 
 bool traceShadow(vec3 ro, vec3 rd) {
   HitInfo sh = traceScene(ro, rd, 0, false);
   if (!sh.hit) return false;
-  // Semi-transparent glass casts lighter/no hard shadow
   if (!sh.isGround && sh.opacity < 0.85) {
     return rand() < (sh.opacity * 0.4);
   }
@@ -341,22 +546,23 @@ float schlickFresnel(float cosTheta, float ior) {
 void main() {
   rngInit(gl_FragCoord.xy, uSampleIndex, uSeed);
 
-  // Sub-pixel jitter for crisp anti-aliasing
   vec2 jitter = vec2(rand() - 0.5, rand() - 0.5);
   vec2 ndc = ((gl_FragCoord.xy + jitter) / uResolution) * 2.0 - 1.0;
   float aspect = uResolution.x / max(1.0, uResolution.y);
 
-  vec3 rd = normalize(uCamForward + uCamRight * (ndc.x * aspect * uFovTan) + uCamUp * (ndc.y * uFovTan));
+  vec3 rd = safeNormalize(
+    uCamForward + uCamRight * (ndc.x * aspect * uFovTan) + uCamUp * (ndc.y * uFovTan),
+    uCamForward
+  );
   vec3 ro = uCamPos;
 
-  // Thin-lens Depth of Field
   if (uAperture > 0.001) {
     vec3 focusPt = ro + rd * uFocusDist;
     float a = rand() * 6.28318530718;
     float r = sqrt(rand()) * uAperture;
     vec3 lensOffset = (uCamRight * cos(a) + uCamUp * sin(a)) * r;
     ro += lensOffset;
-    rd = normalize(focusPt - ro);
+    rd = safeNormalize(focusPt - ro, rd);
   }
 
   vec3 radiance = vec3(0.0);
@@ -370,31 +576,34 @@ void main() {
 
     HitInfo hit = traceScene(ro, rd, currentGlassSlot, insideGlass);
     if (!hit.hit) {
-      radiance += throughput * sampleSky(rd, allowSunDisk);
+      vec3 skyCol = sampleSky(rd, allowSunDisk);
+      if (bounce >= 1) {
+        float skyLuma = dot(skyCol, vec3(0.2126, 0.7152, 0.0722));
+        if (skyLuma > 6.0) skyCol *= 6.0 / skyLuma;
+      }
+      radiance += throughput * skyCol;
       break;
     }
 
     vec3 hitPos = ro + rd * hit.t;
 
-    // Atmospheric distance fog
     if (uFogDensity > 0.0 && bounce == 0) {
       float fogF = 1.0 - exp(-hit.t * uFogDensity);
       radiance += throughput * sampleSky(rd, false) * fogF * 0.55;
       throughput *= (1.0 - fogF * 0.55);
     }
 
-    // Handle exiting glass block into air
     if (insideGlass && hit.matSlot == 0) {
       vec3 n = hit.normal;
       float cosI = clamp(dot(-rd, n), 0.0, 1.0);
       float F = schlickFresnel(cosI, 1.5);
       vec3 refr = refract(rd, n, 1.5);
-      if (length(refr) < 0.001 || rand() < F) {
+      if (dot(refr, refr) < 1e-6 || rand() < F) {
         rd = reflect(rd, n);
-        ro = hitPos + n * 0.008;
+        ro = faceOffsetOrigin(hit, hitPos, n, -1.0);
       } else {
-        rd = normalize(refr);
-        ro = hitPos - n * 0.008;
+        rd = safeNormalize(refr, rd);
+        ro = faceOffsetOrigin(hit, hitPos, n, 1.0);
         insideGlass = false;
         currentGlassSlot = 0;
       }
@@ -402,34 +611,36 @@ void main() {
       continue;
     }
 
-    // Emissive contribution (area lights illuminate nearby voxels via GI!)
     if (hit.emission > 0.02) {
       float emitScale = bounce == 0 ? uEmissiveBoost : min(uEmissiveBoost, 2.5);
       radiance += throughput * hit.albedo * hit.emission * emitScale;
     }
 
-    // Physical Glass / Dielectric refraction + Beer-Lambert tint
     if (!hit.isGround && hit.opacity < 0.92 && hit.metalness < 0.3) {
       vec3 n = dot(rd, hit.normal) < 0.0 ? hit.normal : -hit.normal;
       float cosI = clamp(dot(-rd, n), 0.0, 1.0);
       float eta = 1.0 / hit.ior;
       float F = schlickFresnel(cosI, hit.ior);
       vec3 refr = refract(rd, n, eta);
+      vec3 glassOutOrigin = faceOffsetOrigin(hit, hitPos, n, -1.0);
 
-      // Direct specular sun highlight on glass
       vec3 sunDirJ = sampleCone(uSunDir, uSunSoftness);
-      if (dot(n, sunDirJ) > 0.0 && !traceShadow(hitPos + n * 0.015, sunDirJ)) {
-        vec3 h = normalize(sunDirJ - rd);
+      if (dot(n, sunDirJ) > 0.0 && !traceShadow(glassOutOrigin, sunDirJ)) {
+        vec3 h = safeNormalize(sunDirJ - rd, n);
         float spec = pow(max(1e-5, dot(n, h)), mix(256.0, 12.0, hit.roughness));
         radiance += throughput * uSunColor * spec * 1.4;
       }
 
-      if (length(refr) < 0.001 || rand() < F) {
-        rd = sampleCone(reflect(rd, n), hit.roughness * 0.25);
-        ro = hitPos + n * 0.015;
+      if (dot(refr, refr) < 1e-6 || rand() < F) {
+        vec3 reflBase = reflect(rd, n);
+        vec3 reflDirJ = sampleCone(reflBase, hit.roughness * 0.25);
+        rd = dot(reflDirJ, n) > 0.0 ? reflDirJ : reflBase;
+        ro = glassOutOrigin;
       } else {
-        rd = sampleCone(normalize(refr), hit.roughness * 0.18);
-        ro = hitPos - n * 0.015;
+        vec3 refrBase = safeNormalize(refr, rd);
+        vec3 refrDirJ = sampleCone(refrBase, hit.roughness * 0.18);
+        rd = dot(refrDirJ, n) < 0.0 ? refrDirJ : refrBase;
+        ro = faceOffsetOrigin(hit, hitPos, n, 1.0);
         throughput *= mix(vec3(1.0), hit.albedo, 0.35 + (1.0 - hit.opacity) * 0.2);
         insideGlass = true;
         currentGlassSlot = hit.matSlot;
@@ -439,25 +650,29 @@ void main() {
     }
 
     vec3 n = hit.normal;
+    vec3 outOrigin = faceOffsetOrigin(hit, hitPos, n, -1.0);
     float specProb = clamp(mix(0.04, 1.0, hit.metalness) + hit.clearcoat * 0.35, 0.0, 1.0);
     float cosTheta = clamp(dot(-rd, n), 0.0, 1.0);
     float fresnel = schlickFresnel(cosTheta, mix(hit.ior, 2.5, hit.metalness));
 
-    // Direct soft area-sun light (Next-Event Estimation for fast noise-free shadows!)
     vec3 sunSampleDir = sampleCone(uSunDir, uSunSoftness);
     float nDotL = max(0.0, dot(n, sunSampleDir));
     if (nDotL > 0.0 && max(uSunColor.r, max(uSunColor.g, uSunColor.b)) > 0.01) {
-      if (!traceShadow(hitPos + n * 0.018, sunSampleDir)) {
+      if (!traceShadow(outOrigin, sunSampleDir)) {
         vec3 diffuseCol = hit.albedo * (1.0 - hit.metalness * 0.9);
-        vec3 h = normalize(sunSampleDir - rd);
+        vec3 h = safeNormalize(sunSampleDir - rd, n);
         float shininess = mix(220.0, 6.0, hit.roughness * hit.roughness);
         float specTerm = pow(max(1e-5, dot(n, h)), shininess) * (specProb + 0.15) * 0.45;
         vec3 specTint = mix(vec3(1.0), hit.albedo, hit.metalness);
-        radiance += throughput * uSunColor * (diffuseCol * 0.3183 + specTint * specTerm) * nDotL;
+        vec3 directContrib = throughput * uSunColor * (diffuseCol * 0.3183 + specTint * specTerm) * nDotL;
+        if (bounce >= 1) {
+          float dl = dot(directContrib, vec3(0.2126, 0.7152, 0.0722));
+          if (dl > 5.0) directContrib *= 5.0 / dl;
+        }
+        radiance += directContrib;
       }
     }
 
-    // Energy-conserving unbiased importance sampling for next bounce (eliminates shadow fireflies!)
     float roughSpecDamp = 1.0 - hit.roughness * 0.45;
     vec3 F = mix(vec3(fresnel) * (0.4 + hit.clearcoat * 0.6) * roughSpecDamp, hit.albedo, hit.metalness);
     float specW = max(F.r, max(F.g, F.b));
@@ -475,7 +690,6 @@ void main() {
         allowSunDisk = false;
       } else {
         throughput *= F / max(pSpec, 0.05);
-        // Sharp mirrors can still reflect the sun disk crisply; rough surfaces already sampled it via NEE
         allowSunDisk = coneR < 0.05;
       }
     } else {
@@ -484,9 +698,8 @@ void main() {
       throughput *= hit.albedo * (1.0 - hit.metalness) * (1.0 - F) / pDiff;
       allowSunDisk = false;
     }
-    ro = hitPos + n * 0.018;
+    ro = outOrigin;
 
-    // Russian roulette after bounce 2
     if (bounce >= 2) {
       float p = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.12, 0.95);
       if (rand() > p) break;
@@ -494,9 +707,8 @@ void main() {
     }
   }
 
-  // Clamp rare indirect fireflies softly to keep progressive convergence silky smooth
   float luma = dot(radiance, vec3(0.2126, 0.7152, 0.0722));
-  if (luma > 10.0) radiance *= 10.0 / luma;
+  if (luma > 8.0) radiance *= 8.0 / luma;
 
   vec3 safeRad = radiance;
   if (any(isnan(safeRad)) || any(isinf(safeRad))) safeRad = vec3(0.0);
@@ -516,14 +728,19 @@ void main() {
 }
 `;
 
+// Edge-aware normal+depth-guided denoiser + tone mapping display pass
 const DISPLAY_FRAG = /* glsl */ `
 precision highp float;
 in vec2 vUv;
 out vec4 fragColor;
 
 uniform sampler2D uAccumTex;
+uniform sampler2D uGuideTex;
 uniform float uExposure;
 uniform int uToneMap; // 0=ACES, 1=Reinhard, 2=Linear
+uniform int uDenoise;
+uniform float uDenoiseStrength;
+uniform int uSamples;
 
 vec3 acesFilm(vec3 x) {
   float a = 2.51;
@@ -542,9 +759,52 @@ vec3 linearToSrgb(vec3 c) {
 }
 
 void main() {
-  ivec2 px = clamp(ivec2(gl_FragCoord.xy), ivec2(0), textureSize(uAccumTex, 0) - ivec2(1));
-  vec3 col = texelFetch(uAccumTex, px, 0).rgb;
-  if (any(isnan(col)) || any(isinf(col))) col = vec3(0.0);
+  ivec2 texSz = textureSize(uAccumTex, 0);
+  ivec2 px = clamp(ivec2(vUv * vec2(texSz)), ivec2(0), texSz - ivec2(1));
+  vec3 centerCol = texelFetch(uAccumTex, px, 0).rgb;
+  if (any(isnan(centerCol)) || any(isinf(centerCol))) centerCol = vec3(0.0);
+
+  vec3 col = centerCol;
+  if (uDenoise == 1 && uDenoiseStrength > 0.01 && uSamples < 256) {
+    vec4 centerGuide = texelFetch(uGuideTex, clamp(px, ivec2(0), textureSize(uGuideTex, 0) - ivec2(1)), 0);
+    vec3 cN = centerGuide.xyz;
+    float cD = centerGuide.w;
+    bool isSky = cD > 1e5;
+
+    if (!isSky) {
+      // Automatically taper blur radius gently as SPP rises so converged renders stay razor crisp
+      float sppFade = clamp(1.0 / sqrt(max(1.0, float(uSamples) * 0.18)), 0.12, 1.0);
+      float strength = uDenoiseStrength * sppFade;
+      float sigmaC = max(0.08, strength * 0.85);
+      float sigmaD = max(0.4, cD * 0.035);
+      float wSum = 1.0;
+      vec3 acc = centerCol;
+
+      // 5x5 A-Trous-style sparse kernel preserving hard voxel edges via normal + depth guides
+      const int OFF[5] = int[5](-2, -1, 0, 1, 2);
+      const float KW[5] = float[5](0.12, 0.25, 0.35, 0.25, 0.12);
+      for (int iy = 0; iy < 5; iy++) {
+        for (int ix = 0; ix < 5; ix++) {
+          if (ix == 2 && iy == 2) continue;
+          ivec2 q = clamp(px + ivec2(OFF[ix], OFF[iy]), ivec2(0), texSz - ivec2(1));
+          vec4 qG = texelFetch(uGuideTex, q, 0);
+          if (dot(qG.xyz, cN) < 0.85) continue;
+          float dDiff = abs(qG.w - cD);
+          if (dDiff > sigmaD * 2.5) continue;
+          vec3 qCol = texelFetch(uAccumTex, q, 0).rgb;
+          if (any(isnan(qCol)) || any(isinf(qCol))) continue;
+          vec3 dc = qCol - centerCol;
+          float wCol = exp(-dot(dc, dc) / (2.0 * sigmaC * sigmaC));
+          float wDepth = exp(-(dDiff * dDiff) / (2.0 * sigmaD * sigmaD));
+          float w = KW[ix] * KW[iy] * wCol * wDepth;
+          acc += qCol * w;
+          wSum += w;
+        }
+      }
+      col = mix(centerCol, acc / wSum, clamp(strength * 1.15, 0.0, 1.0));
+    }
+  }
+
   col = max(col, vec3(0.0)) * uExposure;
   if (uToneMap == 0) {
     col = acesFilm(col);
@@ -577,20 +837,33 @@ export const PathTracedRenderViewport = forwardRef<PathTracedRenderHandle, PathT
       controls: OrbitControls;
       volume: PackedVoxelVolume;
       volumeTex: THREE.Data3DTexture;
+      brickTex: THREE.Data3DTexture;
       matLutTex: THREE.DataTexture;
+      hdriTex: THREE.Texture | null;
+      fallbackHdri: THREE.DataTexture;
       rtA: THREE.WebGLRenderTarget;
       rtB: THREE.WebGLRenderTarget;
+      guideRT: THREE.WebGLRenderTarget;
       ptMat: THREE.ShaderMaterial;
+      guideMat: THREE.ShaderMaterial;
       dispMat: THREE.ShaderMaterial;
       quadScene: THREE.Scene;
+      guideScene: THREE.Scene;
       dispScene: THREE.Scene;
       quadCam: THREE.OrthographicCamera;
+      fullW: number;
+      fullH: number;
+      curScale: number;
       spp: number;
       ping: boolean;
       dirty: boolean;
+      guideDirty: boolean;
       lastReportedSpp: number;
       interacting: boolean;
+      exporting: boolean;
       resetAccum: () => void;
+      resizeTargets: (scale: number) => void;
+      renderOnePass: (overrideSamples?: number) => void;
     } | null>(null);
 
     useImperativeHandle(ref, () => ({
@@ -599,6 +872,8 @@ export const PathTracedRenderViewport = forwardRef<PathTracedRenderHandle, PathT
         if (!st) return null;
         st.renderer.setRenderTarget(null);
         st.dispMat.uniforms.uAccumTex.value = st.ping ? st.rtB.texture : st.rtA.texture;
+        st.dispMat.uniforms.uGuideTex.value = st.guideRT.texture;
+        st.dispMat.uniforms.uSamples.value = st.spp;
         st.renderer.render(st.dispScene, st.quadCam);
         return st.renderer.domElement.toDataURL('image/png');
       },
@@ -621,9 +896,103 @@ export const PathTracedRenderViewport = forwardRef<PathTracedRenderHandle, PathT
           ],
         };
       },
+      async loadHdriFile(file: File): Promise<boolean> {
+        const st = stateRef.current;
+        if (!st) return false;
+        const lower = file.name.toLowerCase();
+        const url = URL.createObjectURL(file);
+        try {
+          let tex: THREE.Texture;
+          if (lower.endsWith('.hdr')) {
+            const loader = new RGBELoader();
+            tex = await loader.loadAsync(url);
+          } else {
+            const loader = new THREE.TextureLoader();
+            tex = await loader.loadAsync(url);
+            tex.colorSpace = THREE.SRGBColorSpace;
+          }
+          tex.minFilter = THREE.LinearFilter;
+          tex.magFilter = THREE.LinearFilter;
+          tex.wrapS = THREE.RepeatWrapping;
+          tex.wrapT = THREE.ClampToEdgeWrapping;
+          tex.needsUpdate = true;
+
+          st.hdriTex?.dispose();
+          st.hdriTex = tex;
+          st.ptMat.uniforms.uHdriMap.value = tex;
+          st.ptMat.uniforms.uUseHdri.value = 1;
+          st.resetAccum();
+          return true;
+        } catch {
+          return false;
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+      },
+      clearHdri() {
+        const st = stateRef.current;
+        if (!st) return;
+        st.hdriTex?.dispose();
+        st.hdriTex = null;
+        st.ptMat.uniforms.uHdriMap.value = st.fallbackHdri;
+        st.ptMat.uniforms.uUseHdri.value = 0;
+        st.resetAccum();
+      },
+      async exportTurntable(frames: number, sppPerFrame: number, onProgress?: (frame: number, total: number) => void) {
+        const st = stateRef.current;
+        if (!st || frames < 2) return null;
+        st.exporting = true;
+        const savedPos = st.camera.position.clone();
+        const savedTarget = st.controls.target.clone();
+        const offset = savedPos.clone().sub(savedTarget);
+        const radiusXZ = Math.hypot(offset.x, offset.z);
+        const baseAngle = Math.atan2(offset.x, offset.z);
+
+        const prevScale = st.curScale;
+        st.resizeTargets(1.0);
+
+        const fw = Math.min(512, st.fullW);
+        const fh = Math.round((fw / Math.max(1, st.fullW)) * st.fullH);
+        const sheet = document.createElement('canvas');
+        sheet.width = fw * frames;
+        sheet.height = fh;
+        const ctx = sheet.getContext('2d');
+        if (!ctx) {
+          st.exporting = false;
+          return null;
+        }
+
+        const waitFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+        try {
+          for (let f = 0; f < frames; f++) {
+            onProgress?.(f + 1, frames);
+            const ang = baseAngle + (f / frames) * Math.PI * 2;
+            st.camera.position.set(
+              savedTarget.x + Math.sin(ang) * radiusXZ,
+              savedPos.y,
+              savedTarget.z + Math.cos(ang) * radiusXZ
+            );
+            st.camera.lookAt(savedTarget);
+            st.resetAccum();
+            for (let s = 0; s < sppPerFrame; s++) {
+              st.renderOnePass(s);
+              if (s % 4 === 3) await waitFrame();
+            }
+            ctx.drawImage(st.renderer.domElement, f * fw, 0, fw, fh);
+          }
+          return sheet.toDataURL('image/png');
+        } finally {
+          st.camera.position.copy(savedPos);
+          st.controls.target.copy(savedTarget);
+          st.controls.update();
+          st.resizeTargets(prevScale);
+          st.resetAccum();
+          st.exporting = false;
+        }
+      },
     }));
 
-    // Initialize WebGL2 progressive path tracer once on mount
     useEffect(() => {
       const container = mountRef.current;
       if (!container) return;
@@ -652,8 +1021,8 @@ export const PathTracedRenderViewport = forwardRef<PathTracedRenderHandle, PathT
         ? THREE.HalfFloatType
         : THREE.UnsignedByteType;
 
-      const rw = Math.max(2, Math.floor(initW * pr));
-      const rh = Math.max(2, Math.floor(initH * pr));
+      const fullW = Math.max(2, Math.floor(initW * pr));
+      const fullH = Math.max(2, Math.floor(initH * pr));
       const rtOpts: THREE.RenderTargetOptions = {
         type: rtType,
         minFilter: THREE.NearestFilter,
@@ -661,10 +1030,10 @@ export const PathTracedRenderViewport = forwardRef<PathTracedRenderHandle, PathT
         depthBuffer: false,
         stencilBuffer: false,
       };
-      const rtA = new THREE.WebGLRenderTarget(rw, rh, rtOpts);
-      const rtB = new THREE.WebGLRenderTarget(rw, rh, rtOpts);
+      const rtA = new THREE.WebGLRenderTarget(fullW, fullH, rtOpts);
+      const rtB = new THREE.WebGLRenderTarget(fullW, fullH, rtOpts);
+      const guideRT = new THREE.WebGLRenderTarget(fullW, fullH, rtOpts);
 
-      // Pack initial scene into RGBA8 3D volume texture + 256x2 material LUT
       const volume = packSceneToVoxelVolume(propsRef.current.shapes, propsRef.current.modelMaterials);
       propsRef.current.onVolumeInfo({
         dims: volume.dims,
@@ -683,16 +1052,39 @@ export const PathTracedRenderViewport = forwardRef<PathTracedRenderHandle, PathT
       volumeTex.type = THREE.UnsignedByteType;
       volumeTex.minFilter = THREE.NearestFilter;
       volumeTex.magFilter = THREE.NearestFilter;
+      volumeTex.wrapS = THREE.ClampToEdgeWrapping;
+      volumeTex.wrapT = THREE.ClampToEdgeWrapping;
+      volumeTex.wrapR = THREE.ClampToEdgeWrapping;
       volumeTex.unpackAlignment = 1;
       volumeTex.needsUpdate = true;
+
+      const brickTex = new THREE.Data3DTexture(
+        volume.brickData,
+        volume.brickDims[0],
+        volume.brickDims[1],
+        volume.brickDims[2]
+      );
+      brickTex.format = THREE.RedFormat;
+      brickTex.type = THREE.UnsignedByteType;
+      brickTex.minFilter = THREE.NearestFilter;
+      brickTex.magFilter = THREE.NearestFilter;
+      brickTex.wrapS = THREE.ClampToEdgeWrapping;
+      brickTex.wrapT = THREE.ClampToEdgeWrapping;
+      brickTex.wrapR = THREE.ClampToEdgeWrapping;
+      brickTex.unpackAlignment = 1;
+      brickTex.needsUpdate = true;
 
       const matLutTex = new THREE.DataTexture(volume.materialLut, 256, 2, THREE.RGBAFormat);
       matLutTex.minFilter = THREE.NearestFilter;
       matLutTex.magFilter = THREE.NearestFilter;
+      matLutTex.wrapS = THREE.ClampToEdgeWrapping;
+      matLutTex.wrapT = THREE.ClampToEdgeWrapping;
       matLutTex.unpackAlignment = 1;
       matLutTex.needsUpdate = true;
 
-      // Synced interactive camera
+      const fallbackHdri = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1, THREE.RGBAFormat);
+      fallbackHdri.needsUpdate = true;
+
       const camera = new THREE.PerspectiveCamera(propsRef.current.settings.fov, initW / initH, 0.2, 100000);
       if (propsRef.current.initialCamera) {
         camera.position.set(...propsRef.current.initialCamera.position);
@@ -709,9 +1101,9 @@ export const PathTracedRenderViewport = forwardRef<PathTracedRenderHandle, PathT
         controls.target.set(...propsRef.current.initialCamera.target);
       } else {
         controls.target.set(
-          volume.origin[0] + (volume.dims[0] * volume.cellSize) * 0.5,
-          volume.origin[1] + (volume.dims[1] * volume.cellSize) * 0.35,
-          volume.origin[2] + (volume.dims[2] * volume.cellSize) * 0.5
+          volume.origin[0] + volume.dims[0] * volume.cellSize * 0.5,
+          volume.origin[1] + volume.dims[1] * volume.cellSize * 0.35,
+          volume.origin[2] + volume.dims[2] * volume.cellSize * 0.5
         );
       }
       controls.update();
@@ -720,6 +1112,38 @@ export const PathTracedRenderViewport = forwardRef<PathTracedRenderHandle, PathT
       const quadGeo = new THREE.PlaneGeometry(2, 2);
 
       const s0 = propsRef.current.settings;
+      const sharedUniforms = {
+        uVolume: { value: volumeTex },
+        uBrickMap: { value: brickTex },
+        uMatLut: { value: matLutTex },
+        uVolOrigin: { value: new THREE.Vector3(...volume.origin) },
+        uVolDims: { value: new THREE.Vector3(...volume.dims) },
+        uBrickDims: { value: new THREE.Vector3(...volume.brickDims) },
+        uCellSize: { value: volume.cellSize },
+        uGroundEnabled: { value: s0.groundEnabled ? 1 : 0 },
+        uGroundY: { value: Math.min(0, volume.origin[1]) },
+        uGroundColor: { value: hexToRgbVec3(s0.groundColor) },
+        uGroundRoughness: { value: s0.groundRoughness },
+        uGroundReflectivity: { value: s0.groundReflectivity },
+      };
+
+      const guideMat = new THREE.ShaderMaterial({
+        glslVersion: THREE.GLSL3,
+        vertexShader: FULLSCREEN_VERT,
+        fragmentShader: GUIDE_FRAG,
+        depthWrite: false,
+        depthTest: false,
+        uniforms: {
+          ...sharedUniforms,
+          uResolution: { value: new THREE.Vector2(fullW, fullH) },
+          uCamPos: { value: new THREE.Vector3() },
+          uCamForward: { value: new THREE.Vector3() },
+          uCamRight: { value: new THREE.Vector3() },
+          uCamUp: { value: new THREE.Vector3() },
+          uFovTan: { value: Math.tan(THREE.MathUtils.degToRad(s0.fov * 0.5)) },
+        },
+      });
+
       const ptMat = new THREE.ShaderMaterial({
         glslVersion: THREE.GLSL3,
         vertexShader: FULLSCREEN_VERT,
@@ -727,13 +1151,13 @@ export const PathTracedRenderViewport = forwardRef<PathTracedRenderHandle, PathT
         depthWrite: false,
         depthTest: false,
         uniforms: {
-          uVolume: { value: volumeTex },
-          uMatLut: { value: matLutTex },
+          ...sharedUniforms,
           uPrevAccum: { value: rtA.texture },
-          uResolution: { value: new THREE.Vector2(rw, rh) },
-          uVolOrigin: { value: new THREE.Vector3(...volume.origin) },
-          uVolDims: { value: new THREE.Vector3(...volume.dims) },
-          uCellSize: { value: volume.cellSize },
+          uHdriMap: { value: fallbackHdri },
+          uUseHdri: { value: 0 },
+          uHdriIntensity: { value: s0.hdriIntensity },
+          uHdriRotation: { value: THREE.MathUtils.degToRad(s0.hdriRotation) },
+          uResolution: { value: new THREE.Vector2(fullW, fullH) },
           uCamPos: { value: new THREE.Vector3() },
           uCamForward: { value: new THREE.Vector3() },
           uCamRight: { value: new THREE.Vector3() },
@@ -749,11 +1173,6 @@ export const PathTracedRenderViewport = forwardRef<PathTracedRenderHandle, PathT
           uSkyIntensity: { value: s0.skyIntensity },
           uEmissiveBoost: { value: s0.emissiveBoost },
           uBounces: { value: s0.bounces },
-          uGroundEnabled: { value: s0.groundEnabled ? 1 : 0 },
-          uGroundY: { value: Math.min(0, volume.origin[1]) },
-          uGroundColor: { value: hexToRgbVec3(s0.groundColor) },
-          uGroundRoughness: { value: s0.groundRoughness },
-          uGroundReflectivity: { value: s0.groundReflectivity },
           uFogDensity: { value: s0.fogDensity },
           uSampleIndex: { value: 0 },
           uSeed: { value: Math.random() * 1000 },
@@ -768,22 +1187,131 @@ export const PathTracedRenderViewport = forwardRef<PathTracedRenderHandle, PathT
         depthTest: false,
         uniforms: {
           uAccumTex: { value: rtA.texture },
+          uGuideTex: { value: guideRT.texture },
           uExposure: { value: s0.exposure },
           uToneMap: { value: s0.toneMap === 'aces' ? 0 : s0.toneMap === 'reinhard' ? 1 : 2 },
+          uDenoise: { value: s0.denoise ? 1 : 0 },
+          uDenoiseStrength: { value: s0.denoiseStrength },
+          uSamples: { value: 0 },
         },
       });
 
       const quadScene = new THREE.Scene();
       quadScene.add(new THREE.Mesh(quadGeo, ptMat));
+      const guideScene = new THREE.Scene();
+      guideScene.add(new THREE.Mesh(quadGeo, guideMat));
       const dispScene = new THREE.Scene();
       dispScene.add(new THREE.Mesh(quadGeo, dispMat));
+
+      const forward = new THREE.Vector3();
+      const right = new THREE.Vector3();
+      const up = new THREE.Vector3();
+
+      const resizeTargets = (scale: number) => {
+        const st = stateRef.current;
+        if (!st) return;
+        const clamped = Math.max(0.4, Math.min(1.0, scale));
+        if (Math.abs(clamped - st.curScale) < 0.01) return;
+        st.curScale = clamped;
+        const rw = Math.max(2, Math.floor(st.fullW * clamped));
+        const rh = Math.max(2, Math.floor(st.fullH * clamped));
+        st.rtA.setSize(rw, rh);
+        st.rtB.setSize(rw, rh);
+        st.guideRT.setSize(rw, rh);
+        st.ptMat.uniforms.uResolution.value.set(rw, rh);
+        st.guideMat.uniforms.uResolution.value.set(rw, rh);
+      };
 
       const resetAccum = () => {
         const st = stateRef.current;
         if (!st) return;
         st.spp = 0;
         st.dirty = true;
+        st.guideDirty = true;
         st.lastReportedSpp = -1;
+      };
+
+      const renderOnePass = (overrideSamples?: number) => {
+        const st = stateRef.current;
+        if (!st) return;
+        const cfg = propsRef.current.settings;
+
+        st.camera.getWorldDirection(forward);
+        right.crossVectors(forward, st.camera.up).normalize();
+        up.crossVectors(right, forward).normalize();
+
+        const fovTan = Math.tan(THREE.MathUtils.degToRad(cfg.fov * 0.5));
+        const az = THREE.MathUtils.degToRad(cfg.sunAzimuth);
+        const el = THREE.MathUtils.degToRad(cfg.sunElevation);
+        const sampleIdx = overrideSamples ?? st.spp;
+
+        const g = st.guideMat.uniforms;
+        g.uCamPos.value.copy(st.camera.position);
+        g.uCamForward.value.copy(forward);
+        g.uCamRight.value.copy(right);
+        g.uCamUp.value.copy(up);
+        g.uFovTan.value = fovTan;
+        g.uGroundEnabled.value = cfg.groundEnabled ? 1 : 0;
+
+        const u = st.ptMat.uniforms;
+        u.uCamPos.value.copy(st.camera.position);
+        u.uCamForward.value.copy(forward);
+        u.uCamRight.value.copy(right);
+        u.uCamUp.value.copy(up);
+        u.uFovTan.value = fovTan;
+        u.uAperture.value = st.interacting ? 0 : cfg.aperture;
+        u.uFocusDist.value = cfg.focusDistance;
+        u.uSunDir.value
+          .set(Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az))
+          .normalize();
+        const sunWarm = THREE.MathUtils.clamp(1.0 - el / 1.4, 0, 1);
+        u.uSunColor.value.set(
+          cfg.sunIntensity * (1.0 + sunWarm * 0.25),
+          cfg.sunIntensity * (0.98 - sunWarm * 0.14),
+          cfg.sunIntensity * (0.94 - sunWarm * 0.36)
+        );
+        u.uSunSoftness.value = cfg.sunSoftness;
+        u.uSkyTop.value.copy(hexToRgbVec3(cfg.skyTopColor));
+        u.uSkyHorizon.value.copy(hexToRgbVec3(cfg.skyHorizonColor));
+        u.uSkyIntensity.value = cfg.skyIntensity;
+        u.uHdriIntensity.value = cfg.hdriIntensity;
+        u.uHdriRotation.value = THREE.MathUtils.degToRad(cfg.hdriRotation);
+        u.uEmissiveBoost.value = cfg.emissiveBoost;
+        u.uBounces.value = st.interacting ? 1 : cfg.bounces;
+        u.uGroundEnabled.value = cfg.groundEnabled ? 1 : 0;
+        u.uGroundColor.value.copy(hexToRgbVec3(cfg.groundColor));
+        u.uGroundRoughness.value = cfg.groundRoughness;
+        u.uGroundReflectivity.value = cfg.groundReflectivity;
+        u.uFogDensity.value = cfg.fogDensity;
+        u.uSampleIndex.value = sampleIdx;
+
+        if (st.guideDirty || sampleIdx === 0) {
+          st.guideDirty = false;
+          st.renderer.setRenderTarget(st.guideRT);
+          st.renderer.render(st.guideScene, st.quadCam);
+        }
+
+        const srcRT = st.ping ? st.rtA : st.rtB;
+        const dstRT = st.ping ? st.rtB : st.rtA;
+        u.uPrevAccum.value = srcRT.texture;
+
+        st.renderer.setRenderTarget(dstRT);
+        st.renderer.render(st.quadScene, st.quadCam);
+
+        st.dispMat.uniforms.uAccumTex.value = dstRT.texture;
+        st.dispMat.uniforms.uGuideTex.value = st.guideRT.texture;
+        st.dispMat.uniforms.uExposure.value = cfg.exposure;
+        st.dispMat.uniforms.uToneMap.value =
+          cfg.toneMap === 'aces' ? 0 : cfg.toneMap === 'reinhard' ? 1 : 2;
+        st.dispMat.uniforms.uDenoise.value = cfg.denoise ? 1 : 0;
+        st.dispMat.uniforms.uDenoiseStrength.value = cfg.denoiseStrength;
+        st.dispMat.uniforms.uSamples.value = sampleIdx + 1;
+
+        st.renderer.setRenderTarget(null);
+        st.renderer.render(st.dispScene, st.quadCam);
+
+        st.ping = !st.ping;
+        st.spp = sampleIdx + 1;
       };
 
       stateRef.current = {
@@ -792,39 +1320,54 @@ export const PathTracedRenderViewport = forwardRef<PathTracedRenderHandle, PathT
         controls,
         volume,
         volumeTex,
+        brickTex,
         matLutTex,
+        hdriTex: null,
+        fallbackHdri,
         rtA,
         rtB,
+        guideRT,
         ptMat,
+        guideMat,
         dispMat,
         quadScene,
+        guideScene,
         dispScene,
         quadCam,
+        fullW,
+        fullH,
+        curScale: 1.0,
         spp: 0,
         ping: true,
         dirty: true,
+        guideDirty: true,
         lastReportedSpp: -1,
         interacting: false,
+        exporting: false,
         resetAccum,
+        resizeTargets,
+        renderOnePass,
       };
 
       controls.addEventListener('start', () => {
-        if (stateRef.current) {
-          stateRef.current.interacting = true;
-          resetAccum();
-        }
+        const st = stateRef.current;
+        if (!st || st.exporting) return;
+        st.interacting = true;
+        st.resizeTargets(propsRef.current.settings.interactiveScale);
+        resetAccum();
       });
       controls.addEventListener('change', () => {
+        if (stateRef.current?.exporting) return;
         resetAccum();
       });
       controls.addEventListener('end', () => {
-        if (stateRef.current) {
-          stateRef.current.interacting = false;
-          resetAccum();
-        }
+        const st = stateRef.current;
+        if (!st || st.exporting) return;
+        st.interacting = false;
+        st.resizeTargets(1.0);
+        resetAccum();
       });
 
-      // Shift+Click anywhere in Render view to autofocus Depth of Field!
       const onPointerDown = (e: PointerEvent) => {
         const st = stateRef.current;
         if (!st || !e.shiftKey) return;
@@ -832,15 +1375,15 @@ export const PathTracedRenderViewport = forwardRef<PathTracedRenderHandle, PathT
         const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
         const ny = -(((e.clientY - rect.top) / rect.height) * 2 - 1);
         const aspect = rect.width / Math.max(1, rect.height);
-        const forward = new THREE.Vector3();
-        st.camera.getWorldDirection(forward);
-        const right = new THREE.Vector3().crossVectors(forward, st.camera.up).normalize();
-        const up = new THREE.Vector3().crossVectors(right, forward).normalize();
+        const f = new THREE.Vector3();
+        st.camera.getWorldDirection(f);
+        const r = new THREE.Vector3().crossVectors(f, st.camera.up).normalize();
+        const u = new THREE.Vector3().crossVectors(r, f).normalize();
         const tanHalf = Math.tan(THREE.MathUtils.degToRad(propsRef.current.settings.fov * 0.5));
-        const rd = forward
+        const rd = f
           .clone()
-          .addScaledVector(right, nx * aspect * tanHalf)
-          .addScaledVector(up, ny * tanHalf)
+          .addScaledVector(r, nx * aspect * tanHalf)
+          .addScaledVector(u, ny * tanHalf)
           .normalize();
         const hitDist = raycastPackedVolume(
           st.volume,
@@ -853,7 +1396,6 @@ export const PathTracedRenderViewport = forwardRef<PathTracedRenderHandle, PathT
       };
       renderer.domElement.addEventListener('pointerdown', onPointerDown);
 
-      // Resize observer keeps progressive render targets crisp
       const ro = new ResizeObserver((entries) => {
         const st = stateRef.current;
         const rect = entries[0]?.contentRect;
@@ -865,94 +1407,37 @@ export const PathTracedRenderViewport = forwardRef<PathTracedRenderHandle, PathT
         renderer.setSize(w, h, false);
         st.camera.aspect = w / h;
         st.camera.updateProjectionMatrix();
-        const nrw = Math.max(2, Math.floor(w * curPr));
-        const nrh = Math.max(2, Math.floor(h * curPr));
-        st.rtA.setSize(nrw, nrh);
-        st.rtB.setSize(nrw, nrh);
-        st.ptMat.uniforms.uResolution.value.set(nrw, nrh);
+        st.fullW = Math.max(2, Math.floor(w * curPr));
+        st.fullH = Math.max(2, Math.floor(h * curPr));
+        const rw = Math.max(2, Math.floor(st.fullW * st.curScale));
+        const rh = Math.max(2, Math.floor(st.fullH * st.curScale));
+        st.rtA.setSize(rw, rh);
+        st.rtB.setSize(rw, rh);
+        st.guideRT.setSize(rw, rh);
+        st.ptMat.uniforms.uResolution.value.set(rw, rh);
+        st.guideMat.uniforms.uResolution.value.set(rw, rh);
         resetAccum();
       });
       ro.observe(container);
 
-      // Progressive accumulation loop (zero wasted GPU when converged or paused!)
       let raf = 0;
-      const forward = new THREE.Vector3();
-      const right = new THREE.Vector3();
-      const up = new THREE.Vector3();
-
       const tick = () => {
         const st = stateRef.current;
         if (!st) return;
-        st.controls.update();
-
-        const cfg = propsRef.current.settings;
-        const maxSpp = st.interacting ? 1 : cfg.maxSamples;
-        const canRender = (!propsRef.current.paused || st.spp === 0) && st.spp < maxSpp;
-
-        if (canRender || st.dirty) {
-          st.dirty = false;
-
-          // Update camera basis uniforms
-          st.camera.getWorldDirection(forward);
-          right.crossVectors(forward, st.camera.up).normalize();
-          up.crossVectors(right, forward).normalize();
-
-          const az = THREE.MathUtils.degToRad(cfg.sunAzimuth);
-          const el = THREE.MathUtils.degToRad(cfg.sunElevation);
-          const u = st.ptMat.uniforms;
-          u.uCamPos.value.copy(st.camera.position);
-          u.uCamForward.value.copy(forward);
-          u.uCamRight.value.copy(right);
-          u.uCamUp.value.copy(up);
-          u.uFovTan.value = Math.tan(THREE.MathUtils.degToRad(cfg.fov * 0.5));
-          u.uAperture.value = st.interacting ? 0 : cfg.aperture;
-          u.uFocusDist.value = cfg.focusDistance;
-          u.uSunDir.value
-            .set(Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az))
-            .normalize();
-          const sunWarm = THREE.MathUtils.clamp(1.0 - el / 1.4, 0, 1);
-          u.uSunColor.value.set(
-            cfg.sunIntensity * (1.0 + sunWarm * 0.25),
-            cfg.sunIntensity * (0.98 - sunWarm * 0.14),
-            cfg.sunIntensity * (0.94 - sunWarm * 0.36)
-          );
-          u.uSunSoftness.value = cfg.sunSoftness;
-          u.uSkyTop.value.copy(hexToRgbVec3(cfg.skyTopColor));
-          u.uSkyHorizon.value.copy(hexToRgbVec3(cfg.skyHorizonColor));
-          u.uSkyIntensity.value = cfg.skyIntensity;
-          u.uEmissiveBoost.value = cfg.emissiveBoost;
-          u.uBounces.value = st.interacting ? 1 : cfg.bounces;
-          u.uGroundEnabled.value = cfg.groundEnabled ? 1 : 0;
-          u.uGroundColor.value.copy(hexToRgbVec3(cfg.groundColor));
-          u.uGroundRoughness.value = cfg.groundRoughness;
-          u.uGroundReflectivity.value = cfg.groundReflectivity;
-          u.uFogDensity.value = cfg.fogDensity;
-          u.uSampleIndex.value = st.spp;
-
-          const srcRT = st.ping ? st.rtA : st.rtB;
-          const dstRT = st.ping ? st.rtB : st.rtA;
-          u.uPrevAccum.value = srcRT.texture;
-
-          st.renderer.setRenderTarget(dstRT);
-          st.renderer.render(st.quadScene, st.quadCam);
-
-          st.dispMat.uniforms.uAccumTex.value = dstRT.texture;
-          st.dispMat.uniforms.uExposure.value = cfg.exposure;
-          st.dispMat.uniforms.uToneMap.value =
-            cfg.toneMap === 'aces' ? 0 : cfg.toneMap === 'reinhard' ? 1 : 2;
-          st.renderer.setRenderTarget(null);
-          st.renderer.render(st.dispScene, st.quadCam);
-
-          st.ping = !st.ping;
-          st.spp += 1;
-
-          // Throttle UI SPP counter updates to avoid re-render overhead
-          if (st.spp === 1 || st.spp === maxSpp || st.spp - st.lastReportedSpp >= 4) {
-            st.lastReportedSpp = st.spp;
-            propsRef.current.onSamplesChange(st.spp);
+        if (!st.exporting) {
+          st.controls.update();
+          const cfg = propsRef.current.settings;
+          const maxSpp = st.interacting ? 1 : cfg.maxSamples;
+          const canRender = (!propsRef.current.paused || st.spp === 0) && st.spp < maxSpp;
+          if (canRender || st.dirty) {
+            st.dirty = false;
+            st.renderOnePass();
+            if (st.spp === 1 || st.spp === maxSpp || st.spp - st.lastReportedSpp >= 4) {
+              st.lastReportedSpp = st.spp;
+              propsRef.current.onSamplesChange(st.spp);
+            }
           }
         }
-
         raf = requestAnimationFrame(tick);
       };
 
@@ -965,10 +1450,15 @@ export const PathTracedRenderViewport = forwardRef<PathTracedRenderHandle, PathT
         renderer.domElement.removeEventListener('pointerdown', onPointerDown);
         controls.dispose();
         volumeTex.dispose();
+        brickTex.dispose();
         matLutTex.dispose();
+        stateRef.current?.hdriTex?.dispose();
+        fallbackHdri.dispose();
         rtA.dispose();
         rtB.dispose();
+        guideRT.dispose();
         ptMat.dispose();
+        guideMat.dispose();
         dispMat.dispose();
         quadGeo.dispose();
         renderer.dispose();
@@ -979,7 +1469,6 @@ export const PathTracedRenderViewport = forwardRef<PathTracedRenderHandle, PathT
       };
     }, []);
 
-    // Reset progressive accumulation whenever any path-tracer setting changes
     useEffect(() => {
       stateRef.current?.resetAccum();
     }, [
@@ -991,6 +1480,8 @@ export const PathTracedRenderViewport = forwardRef<PathTracedRenderHandle, PathT
       props.settings.skyTopColor,
       props.settings.skyHorizonColor,
       props.settings.skyIntensity,
+      props.settings.hdriRotation,
+      props.settings.hdriIntensity,
       props.settings.emissiveBoost,
       props.settings.fov,
       props.settings.aperture,
@@ -1002,16 +1493,24 @@ export const PathTracedRenderViewport = forwardRef<PathTracedRenderHandle, PathT
       props.settings.fogDensity,
     ]);
 
-    // Update tone map / exposure live without resetting accumulation!
+    // Update display-only settings (tone map, exposure, denoiser) live without resetting samples
     useEffect(() => {
       const st = stateRef.current;
       if (!st) return;
       st.dispMat.uniforms.uExposure.value = props.settings.exposure;
       st.dispMat.uniforms.uToneMap.value =
         props.settings.toneMap === 'aces' ? 0 : props.settings.toneMap === 'reinhard' ? 1 : 2;
+      st.dispMat.uniforms.uDenoise.value = props.settings.denoise ? 1 : 0;
+      st.dispMat.uniforms.uDenoiseStrength.value = props.settings.denoiseStrength;
+      st.dispMat.uniforms.uSamples.value = st.spp;
       st.renderer.setRenderTarget(null);
       st.renderer.render(st.dispScene, st.quadCam);
-    }, [props.settings.exposure, props.settings.toneMap]);
+    }, [
+      props.settings.exposure,
+      props.settings.toneMap,
+      props.settings.denoise,
+      props.settings.denoiseStrength,
+    ]);
 
     return (
       <div className="relative w-full h-full bg-[#0b0d12] overflow-hidden select-none">

@@ -50,4 +50,4 @@ See **[VXLS_SPEC.md](./VXLS_SPEC.md)** for the binary format specification and s
 
 ## License
 
-MIT — see [LICENSE](./LICENSE).
+PolyForm Noncommercial License 1.0.0 (free to use, modify, and share for noncommercial purposes only; selling or commercial use is not permitted) — see [LICENSE](./LICENSE).

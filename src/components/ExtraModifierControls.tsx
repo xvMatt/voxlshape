@@ -1,4 +1,5 @@
 import React from 'react';
+import { CustomColorInput } from './CustomColorInput';
 import { Dices } from 'lucide-react';
 import {
   CleanupMode,
@@ -50,11 +51,10 @@ function ColorSwatchField({
     <label className="flex flex-col gap-1 p-2 rounded bg-[var(--vxl-bg-control)] border border-[var(--vxl-border-subtle)] cursor-pointer">
       <span className="text-[10px] text-[var(--vxl-text-muted)] truncate">{label}</span>
       <div className="flex items-center gap-1.5">
-        <input
-          type="color"
+        <CustomColorInput
           value={value}
           onChange={(e) => onChange(e.target.value)}
-          className="w-5 h-5 rounded bg-transparent border border-[var(--vxl-border-strong)] cursor-pointer"
+          className="w-5 h-5 rounded border border-[var(--vxl-border-strong)] cursor-pointer"
         />
         <span className="text-[10px] font-mono text-[var(--vxl-text-primary)] uppercase">
           {value}

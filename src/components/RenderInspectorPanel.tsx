@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useRef } from 'react';
+import { CustomColorInput } from './CustomColorInput';
 import {
   Camera,
   Pause,
@@ -8,6 +9,9 @@ import {
   Focus,
   Sparkles,
   Layers,
+  ImagePlus,
+  Film,
+  Trash2,
 } from 'lucide-react';
 
 export interface PathTracerSettings {
@@ -31,6 +35,12 @@ export interface PathTracerSettings {
   groundReflectivity: number; // 0..0.85
   fogDensity: number; // 0..0.025
   toneMap: 'aces' | 'reinhard' | 'linear';
+  denoise: boolean;
+  denoiseStrength: number; // 0.1..1.0
+  interactiveScale: number; // 0.4..1.0
+  hdriRotation: number; // 0..360 deg
+  hdriIntensity: number; // 0..3.0
+  hdriName?: string;
 }
 
 export const DEFAULT_PATHTRACER_SETTINGS: PathTracerSettings = {
@@ -54,6 +64,11 @@ export const DEFAULT_PATHTRACER_SETTINGS: PathTracerSettings = {
   groundReflectivity: 0.12,
   fogDensity: 0.0015,
   toneMap: 'aces',
+  denoise: true,
+  denoiseStrength: 0.65,
+  interactiveScale: 0.6,
+  hdriRotation: 0,
+  hdriIntensity: 1.0,
 };
 
 const PRESETS: Array<{ name: string; patch: Partial<PathTracerSettings> }> = [
@@ -133,10 +148,14 @@ interface RenderInspectorPanelProps {
   samples: number;
   paused: boolean;
   volumeInfo: { dims: [number, number, number]; cellSize: number; downsampled: boolean; filledCells: number } | null;
+  turntableProgress?: { frame: number; total: number } | null;
   onChange: (patch: Partial<PathTracerSettings>) => void;
   onTogglePause: () => void;
   onResetSamples: () => void;
   onSavePng: () => void;
+  onUploadHdri?: (file: File) => void;
+  onClearHdri?: () => void;
+  onExportTurntable?: (frames: number, sppPerFrame: number) => void;
 }
 
 const SliderRow: React.FC<{
@@ -172,12 +191,17 @@ export const RenderInspectorPanel: React.FC<RenderInspectorPanelProps> = ({
   samples,
   paused,
   volumeInfo,
+  turntableProgress,
   onChange,
   onTogglePause,
   onResetSamples,
   onSavePng,
+  onUploadHdri,
+  onClearHdri,
+  onExportTurntable,
 }) => {
   const pct = Math.min(100, Math.round((samples / Math.max(1, settings.maxSamples)) * 100));
+  const hdriInputRef = useRef<HTMLInputElement | null>(null);
 
   return (
     <div className="flex flex-col h-full overflow-y-auto px-3.5 py-3 space-y-4 text-xs select-none">
@@ -227,6 +251,56 @@ export const RenderInspectorPanel: React.FC<RenderInspectorPanelProps> = ({
           </button>
         </div>
 
+        {/* Denoiser & Adaptive Scale */}
+        <div className="pt-2 border-t border-[var(--vxl-border-subtle)] space-y-2">
+          <label className="flex items-center justify-between text-[11px] cursor-pointer">
+            <span className="text-[var(--vxl-text-secondary)]">Edge-Aware Denoiser</span>
+            <input
+              type="checkbox"
+              checked={settings.denoise}
+              onChange={(e) => onChange({ denoise: e.target.checked })}
+              className="accent-[var(--vxl-accent)] w-3.5 h-3.5"
+            />
+          </label>
+          {settings.denoise && (
+            <SliderRow
+              label="Denoise Strength"
+              value={settings.denoiseStrength}
+              min={0.1}
+              max={1.0}
+              step={0.05}
+              display={`${Math.round(settings.denoiseStrength * 100)}%`}
+              onChange={(v) => onChange({ denoiseStrength: v })}
+            />
+          )}
+          <SliderRow
+            label="Orbit Res Scale"
+            value={settings.interactiveScale}
+            min={0.4}
+            max={1.0}
+            step={0.05}
+            display={`${Math.round(settings.interactiveScale * 100)}%`}
+            onChange={(v) => onChange({ interactiveScale: v })}
+          />
+        </div>
+
+        {onExportTurntable && (
+          <div className="pt-2 border-t border-[var(--vxl-border-subtle)] flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={Boolean(turntableProgress)}
+              onClick={() => onExportTurntable(8, 24)}
+              className="flex-1 h-7 rounded bg-[var(--vxl-bg-control)] hover:bg-[var(--vxl-bg-hover)] disabled:opacity-50 border border-[var(--vxl-border)] text-[10px] font-medium flex items-center justify-center gap-1.5 cursor-pointer"
+              title="Render an 8-frame path-traced turntable sprite sheet PNG"
+            >
+              <Film className="w-3 h-3 text-[var(--vxl-accent-soft)]" />
+              {turntableProgress
+                ? `Turntable ${turntableProgress.frame}/${turntableProgress.total}…`
+                : 'Path-Traced Turntable (8f)'}
+            </button>
+          </div>
+        )}
+
         {volumeInfo && (
           <div className="text-[10px] font-mono text-[var(--vxl-text-muted)] pt-0.5 flex justify-between">
             <span>
@@ -255,6 +329,67 @@ export const RenderInspectorPanel: React.FC<RenderInspectorPanelProps> = ({
           ))}
         </div>
       </div>
+
+      {/* HDRI / Environment Map */}
+      {onUploadHdri && (
+        <div className="pt-3 border-t border-[var(--vxl-border-subtle)] space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--vxl-text-primary)]">
+              <ImagePlus className="w-3.5 h-3.5 text-[var(--vxl-accent-soft)]" />
+              HDRI Sky Map
+            </span>
+            {settings.hdriName && onClearHdri && (
+              <button
+                type="button"
+                onClick={onClearHdri}
+                className="text-[10px] text-[var(--vxl-text-muted)] hover:text-red-400 flex items-center gap-0.5 cursor-pointer"
+                title="Remove HDRI sky map"
+              >
+                <Trash2 className="w-3 h-3" /> Clear
+              </button>
+            )}
+          </div>
+          <input
+            ref={hdriInputRef}
+            type="file"
+            accept=".hdr,.png,.jpg,.jpeg,.webp"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) onUploadHdri(file);
+              e.target.value = '';
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => hdriInputRef.current?.click()}
+            className="w-full h-7 rounded bg-[var(--vxl-bg-base)] hover:bg-[var(--vxl-bg-hover)] border border-[var(--vxl-border-subtle)] text-[11px] text-[var(--vxl-text-secondary)] truncate px-2 cursor-pointer"
+          >
+            {settings.hdriName ? `HDRI: ${settings.hdriName}` : 'Load .hdr / equirectangular image…'}
+          </button>
+          {settings.hdriName && (
+            <>
+              <SliderRow
+                label="HDRI Intensity"
+                value={settings.hdriIntensity}
+                min={0.1}
+                max={3.0}
+                step={0.05}
+                onChange={(v) => onChange({ hdriIntensity: v })}
+              />
+              <SliderRow
+                label="HDRI Rotation"
+                value={settings.hdriRotation}
+                min={0}
+                max={360}
+                step={1}
+                display={`${Math.round(settings.hdriRotation)}°`}
+                onChange={(v) => onChange({ hdriRotation: v })}
+              />
+            </>
+          )}
+        </div>
+      )}
 
       {/* Lighting & Bounces */}
       <div className="pt-3 border-t border-[var(--vxl-border-subtle)] space-y-2.5">
@@ -299,20 +434,18 @@ export const RenderInspectorPanel: React.FC<RenderInspectorPanelProps> = ({
         <div className="grid grid-cols-2 gap-2">
           <label className="flex items-center justify-between px-2 h-7 rounded bg-[var(--vxl-bg-base)] border border-[var(--vxl-border-subtle)] text-[10px]">
             <span>Zenith</span>
-            <input
-              type="color"
+            <CustomColorInput
               value={settings.skyTopColor}
               onChange={(e) => onChange({ skyTopColor: e.target.value })}
-              className="w-5 h-5 bg-transparent cursor-pointer"
+              className="w-5 h-5 cursor-pointer"
             />
           </label>
           <label className="flex items-center justify-between px-2 h-7 rounded bg-[var(--vxl-bg-base)] border border-[var(--vxl-border-subtle)] text-[10px]">
             <span>Horizon</span>
-            <input
-              type="color"
+            <CustomColorInput
               value={settings.skyHorizonColor}
               onChange={(e) => onChange({ skyHorizonColor: e.target.value })}
-              className="w-5 h-5 bg-transparent cursor-pointer"
+              className="w-5 h-5 cursor-pointer"
             />
           </label>
         </div>
@@ -438,11 +571,10 @@ export const RenderInspectorPanel: React.FC<RenderInspectorPanelProps> = ({
           <>
             <label className="flex items-center justify-between px-2.5 h-7 rounded bg-[var(--vxl-bg-base)] border border-[var(--vxl-border-subtle)] text-[11px]">
               <span>Floor Color</span>
-              <input
-                type="color"
+              <CustomColorInput
                 value={settings.groundColor}
                 onChange={(e) => onChange({ groundColor: e.target.value })}
-                className="w-5 h-5 bg-transparent cursor-pointer"
+                className="w-5 h-5 cursor-pointer"
               />
             </label>
             <SliderRow

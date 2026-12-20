@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react';
+import { CustomColorInput } from './CustomColorInput';
 import {
   X,
   RotateCcw,
@@ -53,11 +54,10 @@ const ColorField: React.FC<ColorFieldProps> = ({ label, value, onChange }) => {
           }}
           className="w-[70px] h-6 px-1.5 rounded bg-[var(--vxl-bg-base)] border border-[var(--vxl-border)] text-[11px] font-mono text-[var(--vxl-text-primary)] uppercase focus:outline-none focus:border-[var(--vxl-accent)]"
         />
-        <input
-          type="color"
+        <CustomColorInput
           value={/^#[0-9a-fA-F]{6}$/.test(value) ? value : '#4f86f7'}
           onChange={(e) => onChange(e.target.value)}
-          className="w-6 h-6 rounded border border-[var(--vxl-border-strong)] bg-transparent cursor-pointer shrink-0"
+          className="w-6 h-6 rounded border border-[var(--vxl-border-strong)] cursor-pointer shrink-0"
         />
       </div>
     </div>

@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { CustomColorInput } from './CustomColorInput';
 import { X, Dices, Plus } from 'lucide-react';
 import {
   BridgeGeneratorOptions,
@@ -243,6 +244,41 @@ function ShapeIconSvg({ type }: { type: ShapePrimitiveType }) {
       return (
         <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6">
           <path d="M5 12 H23 V15 H5 Z M8 15 V23 M20 15 V23 M9 8 H19 V12" />
+        </svg>
+      );
+    case 'island':
+      return (
+        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6">
+          <path d="M4 11 L14 6 L24 11 L18 14 L14 23 L10 14 Z" />
+          <path d="M4 11 L14 14 L24 11" />
+        </svg>
+      );
+    case 'brick_wall':
+      return (
+        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6">
+          <path d="M4 8 H24 V22 H4 Z M4 13 H24 M4 17.5 H24 M11 8 V13 M17 8 V13 M8 13 V17.5 M14 13 V17.5 M20 13 V17.5 M11 17.5 V22 M17 17.5 V22" />
+        </svg>
+      );
+    case 'ruin_tower':
+      return (
+        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6">
+          <path d="M8 23 V9 H11 V6 H14 V9 H17 V7 H20 V23 Z" />
+          <path d="M12 23 V18 A2 2 0 0 1 16 18 V23" />
+        </svg>
+      );
+    case 'mushroom_cluster':
+      return (
+        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6">
+          <path d="M6 14 A8 7 0 0 1 22 14 Z" />
+          <path d="M12 14 V22 H16 V14" />
+        </svg>
+      );
+    case 'crystal_cluster':
+      return (
+        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6">
+          <path d="M14 4 L19 13 L16 23 H12 L9 13 Z" />
+          <path d="M19 13 L23 10 L21 22 H16" />
+          <path d="M9 13 L5 11 L7 22 H12" />
         </svg>
       );
     default:
@@ -990,11 +1026,10 @@ export const ShapeCreatorModal: React.FC<ShapeCreatorModalProps> = ({
                   <label className="flex flex-col gap-1 p-2 rounded bg-[var(--vxl-bg-control)] border border-[var(--vxl-border-subtle)] cursor-pointer">
                     <span className="text-[10px] text-[var(--vxl-text-muted)]">Bark Color</span>
                     <div className="flex items-center gap-1.5">
-                      <input
-                        type="color"
+                      <CustomColorInput
                         value={treeOpts.barkColor}
                         onChange={(e) => updateTree({ barkColor: e.target.value })}
-                        className="w-5 h-5 rounded bg-transparent border border-[var(--vxl-border-strong)] cursor-pointer"
+                        className="w-5 h-5 rounded border border-[var(--vxl-border-strong)] cursor-pointer"
                       />
                       <span className="text-[10px] font-mono text-[var(--vxl-text-primary)] uppercase">
                         {treeOpts.barkColor}
@@ -1005,11 +1040,10 @@ export const ShapeCreatorModal: React.FC<ShapeCreatorModalProps> = ({
                   <label className="flex flex-col gap-1 p-2 rounded bg-[var(--vxl-bg-control)] border border-[var(--vxl-border-subtle)] cursor-pointer">
                     <span className="text-[10px] text-[var(--vxl-text-muted)]">Leaf Base</span>
                     <div className="flex items-center gap-1.5">
-                      <input
-                        type="color"
+                      <CustomColorInput
                         value={treeOpts.leafColor}
                         onChange={(e) => updateTree({ leafColor: e.target.value })}
-                        className="w-5 h-5 rounded bg-transparent border border-[var(--vxl-border-strong)] cursor-pointer"
+                        className="w-5 h-5 rounded border border-[var(--vxl-border-strong)] cursor-pointer"
                       />
                       <span className="text-[10px] font-mono text-[var(--vxl-text-primary)] uppercase">
                         {treeOpts.leafColor}
@@ -1020,11 +1054,10 @@ export const ShapeCreatorModal: React.FC<ShapeCreatorModalProps> = ({
                   <label className="flex flex-col gap-1 p-2 rounded bg-[var(--vxl-bg-control)] border border-[var(--vxl-border-subtle)] cursor-pointer">
                     <span className="text-[10px] text-[var(--vxl-text-muted)]">Leaf Sunlit</span>
                     <div className="flex items-center gap-1.5">
-                      <input
-                        type="color"
+                      <CustomColorInput
                         value={treeOpts.leafHighlightColor}
                         onChange={(e) => updateTree({ leafHighlightColor: e.target.value })}
-                        className="w-5 h-5 rounded bg-transparent border border-[var(--vxl-border-strong)] cursor-pointer"
+                        className="w-5 h-5 rounded border border-[var(--vxl-border-strong)] cursor-pointer"
                       />
                       <span className="text-[10px] font-mono text-[var(--vxl-text-primary)] uppercase">
                         {treeOpts.leafHighlightColor}
@@ -1105,11 +1138,10 @@ export const ShapeCreatorModal: React.FC<ShapeCreatorModalProps> = ({
                         title="Base color"
                       />
                       <span className="text-[11px] text-[var(--vxl-text-muted)]">→</span>
-                      <input
-                        type="color"
+                      <CustomColorInput
                         value={gradientColor}
                         onChange={(e) => setGradientColor(e.target.value)}
-                        className="w-6 h-6 rounded bg-transparent border border-[var(--vxl-border-strong)] cursor-pointer"
+                        className="w-6 h-6 rounded border border-[var(--vxl-border-strong)] cursor-pointer"
                       />
                     </div>
                   </div>

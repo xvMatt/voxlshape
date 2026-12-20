@@ -1,4 +1,6 @@
 import React, { useMemo, useState } from 'react';
+import { CustomColorInput } from './CustomColorInput';
+import { MinecraftExportCard } from './MinecraftExportCard';
 import {
   X,
   Upload,
@@ -63,7 +65,7 @@ function downloadBlob(blob: Blob, filename: string) {
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
 interface ConvertedVoxEntry {
@@ -366,15 +368,15 @@ export const ImportExportStudioModal: React.FC<ImportExportStudioModalProps> = (
               <div className="grid grid-cols-3 gap-3 text-xs">
                 <label className="flex items-center justify-between px-2.5 h-8 rounded bg-[var(--vxl-bg-control)] border border-[var(--vxl-border)]">
                   <span>Low</span>
-                  <input type="color" value={hmLow} onChange={(e) => setHmLow(e.target.value)} className="w-5 h-5 cursor-pointer bg-transparent" />
+                  <CustomColorInput value={hmLow} onChange={(e) => setHmLow(e.target.value)} className="w-5 h-5 cursor-pointer" />
                 </label>
                 <label className="flex items-center justify-between px-2.5 h-8 rounded bg-[var(--vxl-bg-control)] border border-[var(--vxl-border)]">
                   <span>Mid</span>
-                  <input type="color" value={hmMid} onChange={(e) => setHmMid(e.target.value)} className="w-5 h-5 cursor-pointer bg-transparent" />
+                  <CustomColorInput value={hmMid} onChange={(e) => setHmMid(e.target.value)} className="w-5 h-5 cursor-pointer" />
                 </label>
                 <label className="flex items-center justify-between px-2.5 h-8 rounded bg-[var(--vxl-bg-control)] border border-[var(--vxl-border)]">
                   <span>Peak</span>
-                  <input type="color" value={hmHigh} onChange={(e) => setHmHigh(e.target.value)} className="w-5 h-5 cursor-pointer bg-transparent" />
+                  <CustomColorInput value={hmHigh} onChange={(e) => setHmHigh(e.target.value)} className="w-5 h-5 cursor-pointer" />
                 </label>
               </div>
 
@@ -523,6 +525,14 @@ export const ImportExportStudioModal: React.FC<ImportExportStudioModalProps> = (
                   </button>
                 </div>
               </div>
+
+              {/* Minecraft Schematic (.litematic / .schem) */}
+              <MinecraftExportCard
+                model={model}
+                onDownloadBlob={downloadBlob}
+                onNotify={onNotify}
+                onError={setErrorMsg}
+              />
 
               {/* Layered Blueprint Slice ZIP */}
               <div className="p-3.5 rounded-lg bg-[var(--vxl-bg-base)] border border-[var(--vxl-border-subtle)] flex items-center justify-between gap-3">

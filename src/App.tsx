@@ -159,6 +159,8 @@ import {
   loadSavedTheme,
   saveThemeToStorage,
 } from './engine/themeEngine';
+import { performMultiShapeBoolean } from './engine/booleanOps';
+import { voxelizeMeshFile } from './engine/advancedImportExport';
 import { buildExplorerRoverModel, getStarterLibraryModels } from './engine/starterModels';
 import {
   cloneShape,
@@ -194,7 +196,6 @@ import {
 } from './engine/paletteGenerator';
 import {
   exportEachShapeToSeparateVoxZip,
-  exportModelToJson,
   exportModelToMagicaVoxel,
   exportModelToObj,
   exportShapeToMagicaVoxel,
@@ -202,7 +203,8 @@ import {
   parseModelFromJson,
   sanitizeVoxFilename,
 } from './engine/ioFormats';
-import { parseVxlsBufferAsync } from './engine/vxlsFormat';
+import { exportModelToVxlsAsync, parseVxlsBufferAsync } from './engine/vxlsFormat';
+import { parseMinecraftSchematicBuffer } from './engine/minecraftImport';
 import { exportModelToGLTF, exportModelToSTL } from './engine/exportStudio';
 import {
   generateShapeInRust,
@@ -302,7 +304,7 @@ function triggerBrowserDownload(blob: Blob, filename: string) {
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
 function downloadBlob(blob: Blob, filename: string) {
@@ -556,6 +558,8 @@ export default function App() {
   } | null>(null);
   const [ptInitialCam, setPtInitialCam] = useState<{ position: Vec3; target: Vec3 } | null>(null);
   const pathTracerRef = useRef<PathTracedRenderHandle | null>(null);
+  const [ptTurntableProgress, setPtTurntableProgress] = useState<{ frame: number; total: number } | null>(null);
+  const [viewportDragOver, setViewportDragOver] = useState(false);
   const [autosaveTimestamp, setAutosaveTimestamp] = useState<number | null>(null);
   const [renderStudio, setRenderStudio] = useState<RenderStudioSettings>(DEFAULT_RENDER_STUDIO);
   const [subSelection, setSubSelection] = useState<VoxelSubSelection | null>(null);
@@ -1006,12 +1010,67 @@ export default function App() {
   }, [model.shapes, selectedShapeIds, commitShapes, showToast]);
 
   const handleDeleteShapes = useCallback(() => {
+    if (selectedGroupId) {
+      const groups = model.groups || [];
+      const targetGroup = groups.find((g) => g.id === selectedGroupId);
+      if (targetGroup) {
+        const descIds = getDescendantGroupIds(groups, selectedGroupId);
+        const delShapeSet = new Set(
+          model.shapes
+            .filter((s) => s.groupId && descIds.has(s.groupId))
+            .map((s) => s.id)
+        );
+        const removedCount = delShapeSet.size;
+        if (removedCount > 0) {
+          const nextShapes = model.shapes.filter((s) => !delShapeSet.has(s.id));
+          const total = nextShapes.reduce((acc, s) => acc + getVoxelCount(s.voxels), 0);
+          const maxPast =
+            total > 1_000_000
+              ? 2
+              : total > 400_000
+              ? 3
+              : total > 200_000
+              ? 6
+              : total > 60_000
+              ? 15
+              : 40;
+          setHistory((h) => ({
+            past: [...h.past.slice(-(maxPast - 1)), model.shapes],
+            future: [],
+          }));
+          setHistoryMetas((hm) => [
+            ...hm.slice(-(maxPast - 1)),
+            {
+              label: `Delete group ${targetGroup.name}`,
+              timestamp: Date.now(),
+              shapeCount: nextShapes.length,
+              voxelCount: total,
+            },
+          ]);
+        }
+        setModel((curr) => ({
+          ...curr,
+          groups: (curr.groups || []).filter((g) => !descIds.has(g.id)),
+          shapes: curr.shapes.filter((s) => !(s.groupId && descIds.has(s.groupId))),
+          updatedAt: Date.now(),
+        }));
+        setSelectedGroupId(null);
+        setSelectedShapeIds([]);
+        showToast(
+          removedCount > 0
+            ? `Deleted group "${targetGroup.name}" (${removedCount} shape${removedCount === 1 ? '' : 's'})`
+            : `Deleted group "${targetGroup.name}"`
+        );
+        return;
+      }
+      setSelectedGroupId(null);
+    }
     if (selectedShapeIds.length === 0) return;
     const delSet = new Set(selectedShapeIds);
     commitShapes((prev) => prev.filter((s) => !delSet.has(s.id)));
     setSelectedShapeIds([]);
     showToast(`Deleted ${delSet.size} shape${delSet.size > 1 ? 's' : ''}`);
-  }, [selectedShapeIds, commitShapes, showToast]);
+  }, [selectedGroupId, model.groups, model.shapes, selectedShapeIds, commitShapes, showToast]);
 
   const handleSelectAllShapes = useCallback(() => {
     if (model.shapes.length === 0) return;
@@ -1042,6 +1101,26 @@ export default function App() {
     setSelectedShapeIds(parts.map((p) => p.id));
     showToast(`Split into ${parts.length} separate shapes`);
   }, [model.shapes, selectedShapeIds, commitShapes, showToast]);
+
+  const handleBooleanSelected = useCallback(
+    async (op: 'union' | 'subtract' | 'intersect') => {
+      const selected = model.shapes.filter((s) => selectedShapeIds.includes(s.id));
+      if (selected.length < 2) return;
+      const ordered = selectedShapeIds
+        .map((id) => model.shapes.find((s) => s.id === id))
+        .filter((s): s is VoxelShape => Boolean(s));
+      const result = await performMultiShapeBoolean(ordered, op);
+      if (!result) {
+        showToast(`Boolean ${op} produced no voxels`);
+        return;
+      }
+      const selSet = new Set(selectedShapeIds);
+      commitShapes((prev) => [...prev.filter((s) => !selSet.has(s.id)), result]);
+      setSelectedShapeIds([result.id]);
+      showToast(`Boolean ${op} complete (${Object.keys(result.voxels).length.toLocaleString()} voxels)`);
+    },
+    [model.shapes, selectedShapeIds, commitShapes, showToast]
+  );
 
   // ============================================================
   // Outliner Groups / Nested Folders
@@ -1989,6 +2068,13 @@ export default function App() {
       } else if (lower.endsWith('.vxls')) {
         const buf = await file.arrayBuffer();
         parsed = await parseVxlsBufferAsync(buf);
+      } else if (
+        lower.endsWith('.litematic') ||
+        lower.endsWith('.schem') ||
+        lower.endsWith('.schematic')
+      ) {
+        const buf = await file.arrayBuffer();
+        parsed = await parseMinecraftSchematicBuffer(buf, file.name);
       } else {
         const text = await file.text();
         parsed = parseModelFromJson(text);
@@ -2001,6 +2087,105 @@ export default function App() {
       }
     },
     [handleInsertModelIntoCurrent, handleOpenModelReplace]
+  );
+
+  const handleViewportFileDrop = useCallback(
+    async (file: File) => {
+      const lower = file.name.toLowerCase();
+      try {
+        if (lower.endsWith('.hdr') && workspaceMode === 'render') {
+          const ok = await pathTracerRef.current?.loadHdriFile(file);
+          if (ok) {
+            setPtSettings((prev) => ({ ...prev, hdriName: file.name }));
+            showToast(`Loaded HDRI sky: ${file.name}`);
+          } else {
+            showToast('Failed to load HDRI sky map');
+          }
+          return;
+        }
+        if (
+          lower.endsWith('.vox') ||
+          lower.endsWith('.vxls') ||
+          lower.endsWith('.json') ||
+          lower.endsWith('.litematic') ||
+          lower.endsWith('.schem') ||
+          lower.endsWith('.schematic')
+        ) {
+          await handleImportFile(file, 'insert', true);
+          showToast(`Imported ${file.name}`);
+          return;
+        }
+        if (
+          lower.endsWith('.glb') ||
+          lower.endsWith('.gltf') ||
+          lower.endsWith('.obj') ||
+          lower.endsWith('.stl')
+        ) {
+          showToast(`Voxelizing ${file.name}…`);
+          const voxels = await voxelizeMeshFile(file, {
+            resolution: 40,
+            solidFill: false,
+            defaultColor: activeColor,
+          });
+          const count = Object.keys(voxels).length;
+          if (count === 0) {
+            showToast('Mesh contained no voxels');
+            return;
+          }
+          const bounds = getShapeBounds(voxels);
+          const pivot = integerPivotForBounds(bounds, 'bottom');
+          const shapeName = file.name.replace(/\.[^.]+$/, '') || 'Imported Mesh';
+          const newShape: VoxelShape = {
+            id: generateId('shape'),
+            name: shapeName,
+            visible: true,
+            locked: false,
+            position: [0, 0, 0],
+            rotation: [0, 0, 0],
+            scale: [1, 1, 1],
+            pivot,
+            finish: 'matte',
+            voxels,
+          };
+          commitShapes((prev) => [...prev, newShape]);
+          setSelectedShapeIds([newShape.id]);
+          showToast(`Imported ${shapeName} (${count.toLocaleString()} voxels)`);
+          return;
+        }
+        if (
+          lower.endsWith('.png') ||
+          lower.endsWith('.jpg') ||
+          lower.endsWith('.jpeg') ||
+          lower.endsWith('.webp')
+        ) {
+          const dataUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result || ''));
+            reader.onerror = () => reject(new Error('read failed'));
+            reader.readAsDataURL(file);
+          });
+          const bp: ReferenceBlueprint = {
+            id: generateId('bp'),
+            name: file.name,
+            axis: 'front',
+            dataUrl,
+            opacity: 0.45,
+            scale: 48,
+            offsetX: 0,
+            offsetY: 0,
+            offsetZ: 0,
+            visible: true,
+          };
+          setBlueprints((prev) => [...prev, bp]);
+          showToast(`Added reference blueprint: ${file.name}`);
+          return;
+        }
+        showToast('Unsupported drop format (.vox, .vxls, .litematic, .schem, .schematic, .glb, .obj, .stl, .png, .hdr)');
+      } catch {
+        showToast(`Could not import ${file.name}`);
+      }
+    },
+    [activeColor, commitShapes, handleImportFile, showToast, workspaceMode]
   );
 
   const handleNewBlankModel = useCallback(() => {
@@ -3115,6 +3300,7 @@ export default function App() {
       onDeleteShapes={handleDeleteShapes}
       onMergeSelected={handleMergeSelected}
       onSplitSelected={handleSplitSelected}
+      onBooleanSelected={handleBooleanSelected}
       onRenameShape={(id, name) =>
         commitShapes((prev) => prev.map((s) => (s.id === id ? { ...s, name } : s)))
       }
@@ -3718,6 +3904,7 @@ export default function App() {
       samples={ptSamples}
       paused={ptPaused}
       volumeInfo={ptVolumeInfo}
+      turntableProgress={ptTurntableProgress}
       onChange={(patch) => setPtSettings((prev) => ({ ...prev, ...patch }))}
       onTogglePause={() => setPtPaused((p) => !p)}
       onResetSamples={() => {
@@ -3737,6 +3924,38 @@ export default function App() {
         a.click();
         document.body.removeChild(a);
         showToast(`Saved path-traced PNG (${ptSamples} SPP)`);
+      }}
+      onUploadHdri={async (file) => {
+        const ok = await pathTracerRef.current?.loadHdriFile(file);
+        if (ok) {
+          setPtSettings((prev) => ({ ...prev, hdriName: file.name }));
+          showToast(`Loaded HDRI sky: ${file.name}`);
+        } else {
+          showToast('Could not load HDRI file');
+        }
+      }}
+      onClearHdri={() => {
+        pathTracerRef.current?.clearHdri();
+        setPtSettings((prev) => ({ ...prev, hdriName: undefined }));
+        showToast('Cleared HDRI sky map');
+      }}
+      onExportTurntable={async (frames, sppPerFrame) => {
+        setPtTurntableProgress({ frame: 0, total: frames });
+        const url = await pathTracerRef.current?.exportTurntable(frames, sppPerFrame, (frame, total) => {
+          setPtTurntableProgress({ frame, total });
+        });
+        setPtTurntableProgress(null);
+        if (!url) {
+          showToast('Turntable export failed');
+          return;
+        }
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${sanitizeVoxFilename(model.name, 'model')}_pathtraced_turntable_${frames}f.png`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        showToast(`Saved ${frames}-frame path-traced turntable sheet`);
       }}
     />
   );
@@ -4103,8 +4322,32 @@ export default function App() {
           </aside>
         )}
 
-        {/* Center 3D Viewport Area */}
-        <main className="flex-1 relative min-w-0 h-full overflow-hidden">
+        {/* Center 3D Viewport Area (supports drag-and-drop asset & blueprint import) */}
+        <main
+          className="flex-1 relative min-w-0 h-full overflow-hidden"
+          onDragOver={(e) => {
+            if (e.dataTransfer?.types.includes('Files')) {
+              e.preventDefault();
+              if (!viewportDragOver) setViewportDragOver(true);
+            }
+          }}
+          onDragLeave={(e) => {
+            if (e.currentTarget === e.target) setViewportDragOver(false);
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            setViewportDragOver(false);
+            const file = e.dataTransfer?.files?.[0];
+            if (file) void handleViewportFileDrop(file);
+          }}
+        >
+          {viewportDragOver && (
+            <div className="absolute inset-0 z-50 pointer-events-none flex items-center justify-center bg-[var(--vxl-accent)]/15 border-2 border-dashed border-[var(--vxl-accent)] backdrop-blur-[2px]">
+              <div className="px-5 py-3 rounded-xl bg-[var(--vxl-bg-elevated)]/95 border border-[var(--vxl-border)] shadow-xl text-sm font-semibold text-[var(--vxl-text-primary)]">
+                Drop .vox, .vxls, .litematic, .schem, .glb, .obj, .stl, blueprint, or .hdr sky
+              </div>
+            </div>
+          )}
           {workspaceMode === 'render' ? (
             <PathTracedRenderViewport
               ref={pathTracerRef}
@@ -5078,6 +5321,21 @@ export default function App() {
                               {axis}
                             </button>
                           ))}
+                          <select
+                            title="Radial rotational symmetry folds around Y pivot"
+                            value={brush.radialSymmetry ?? 1}
+                            onChange={(e) =>
+                              setBrush((b) => ({ ...b, radialSymmetry: Number(e.target.value) }))
+                            }
+                            className="h-6 px-1 rounded text-[10px] font-mono bg-[var(--vxl-bg-base)] text-[var(--vxl-text-secondary)] border border-[var(--vxl-border-subtle)] cursor-pointer"
+                          >
+                            <option value={1}>1×</option>
+                            <option value={2}>2×</option>
+                            <option value={3}>3×</option>
+                            <option value={4}>4×</option>
+                            <option value={6}>6×</option>
+                            <option value={8}>8×</option>
+                          </select>
                         </div>
                       )}
 
@@ -5903,6 +6161,21 @@ export default function App() {
                         {axis}
                       </button>
                     ))}
+                    <select
+                      title="Radial rotational symmetry"
+                      value={brush.radialSymmetry ?? 1}
+                      onChange={(e) =>
+                        setBrush((b) => ({ ...b, radialSymmetry: Number(e.target.value) }))
+                      }
+                      className="h-7 px-1 rounded text-[11px] font-mono bg-[var(--vxl-bg-control)] text-[var(--vxl-text-secondary)] border border-[var(--vxl-border)] cursor-pointer"
+                    >
+                      <option value={1}>1×</option>
+                      <option value={2}>2×</option>
+                      <option value={3}>3×</option>
+                      <option value={4}>4×</option>
+                      <option value={6}>6×</option>
+                      <option value={8}>8×</option>
+                    </select>
                   </div>
                 )}
               </>
@@ -6369,6 +6642,7 @@ export default function App() {
       <ModelLibraryModal
         isOpen={libraryModalOpen}
         initialTab={libraryInitialTab}
+        model={model}
         currentModelName={model.name}
         visibleShapeCount={visibleNonEmptyShapeCount}
         selectedShapeName={primarySelectedShape?.name || null}
@@ -6379,11 +6653,12 @@ export default function App() {
         onOpenModelReplace={handleOpenModelReplace}
         onDeleteSavedModel={handleDeleteSavedModel}
         onImportFile={handleImportFile}
-        onExportJson={() => {
-          const json = exportModelToJson(model);
+        onDownloadBlob={downloadBlob}
+        onExportVxls={async (onProgress) => {
+          const buf = await exportModelToVxlsAsync(model, { compress: true, onProgress });
           downloadBlob(
-            new Blob([json], { type: 'application/json' }),
-            `${sanitizeVoxFilename(model.name, 'voxlshape_model')}.voxlshape.json`
+            new Blob([buf], { type: 'application/octet-stream' }),
+            `${sanitizeVoxFilename(model.name, 'voxlshape_model')}.vxls`
           );
         }}
         onExportVox={() => {

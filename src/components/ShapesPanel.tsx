@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { CustomColorInput } from './CustomColorInput';
 import {
   Plus,
   Copy,
@@ -78,6 +79,7 @@ interface ShapesPanelProps {
   onDeleteShapes: () => void;
   onMergeSelected: () => void;
   onSplitSelected: () => void;
+  onBooleanSelected?: (op: 'union' | 'subtract' | 'intersect') => void;
   onRenameShape: (id: string, name: string) => void;
   onToggleVisible: (id: string) => void;
   onToggleLocked: (id: string) => void;
@@ -423,6 +425,7 @@ export const ShapesPanel: React.FC<ShapesPanelProps> = ({
   onDeleteShapes,
   onMergeSelected,
   onSplitSelected,
+  onBooleanSelected,
   onRenameShape,
   onToggleVisible,
   onToggleLocked,
@@ -576,8 +579,8 @@ export const ShapesPanel: React.FC<ShapesPanelProps> = ({
           <button
             type="button"
             onClick={onDeleteShapes}
-            disabled={selectedShapeIds.length === 0}
-            title="Delete Selected Shapes (Delete)"
+            disabled={selectedShapeIds.length === 0 && !selectedGroupId}
+            title="Delete Selected Shapes or Group (Delete)"
             className="h-8 w-8 rounded-md bg-[var(--vxl-bg-hover)] hover:bg-[var(--vxl-danger-bg)] disabled:opacity-35 border border-[var(--vxl-border-subtle)] flex items-center justify-center text-[var(--vxl-text-secondary)] hover:text-[var(--vxl-danger)] transition-colors cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
@@ -630,6 +633,32 @@ export const ShapesPanel: React.FC<ShapesPanelProps> = ({
             {!showBulkActions && <span>Group</span>}
           </button>
         </div>
+
+        {/* Multi-Shape Boolean CSG Row */}
+        {showBulkActions && onBooleanSelected && selectedShapeIds.length >= 2 && (
+          <div className="flex items-center gap-1">
+            <span className="text-[9px] uppercase tracking-wider text-[var(--vxl-text-muted)] mr-0.5 shrink-0">
+              CSG
+            </span>
+            {(['union', 'subtract', 'intersect'] as const).map((op) => (
+              <button
+                key={op}
+                type="button"
+                onClick={() => onBooleanSelected(op)}
+                title={
+                  op === 'union'
+                    ? 'Boolean Union selected shapes'
+                    : op === 'subtract'
+                    ? 'Boolean Subtract remaining selected shapes from the first'
+                    : 'Boolean Intersect selected shapes'
+                }
+                className="flex-1 h-6 rounded bg-[var(--vxl-bg-base)] hover:bg-[var(--vxl-bg-hover)] border border-[var(--vxl-border-subtle)] text-[10px] font-medium text-[var(--vxl-text-secondary)] capitalize cursor-pointer transition-colors whitespace-nowrap"
+              >
+                {op}
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* Snap / Drop-to-Floor & Multi-Select Align Row */}
         {selectedShapeIds.length > 0 && (
@@ -1741,13 +1770,12 @@ export const ShapesPanel: React.FC<ShapesPanelProps> = ({
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-[10px] text-[var(--vxl-text-muted)]">End Color</span>
                         <label className="flex items-center gap-1.5 cursor-pointer">
-                          <input
-                            type="color"
+                          <CustomColorInput
                             value={paintConfig.gradientEndColor}
                             onChange={(e) =>
                               setPaintConfig((c) => ({ ...c, gradientEndColor: e.target.value }))
                             }
-                            className="w-5 h-5 rounded border border-[var(--vxl-border-strong)] bg-transparent cursor-pointer"
+                            className="w-5 h-5 rounded border border-[var(--vxl-border-strong)] cursor-pointer"
                           />
                           <span className="text-[10px] font-mono text-[var(--vxl-text-secondary)]">
                             {paintConfig.gradientEndColor.toUpperCase()}

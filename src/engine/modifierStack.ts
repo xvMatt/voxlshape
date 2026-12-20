@@ -26,6 +26,18 @@ import {
   computeArrayModifier,
 } from './proceduralModifiers';
 import {
+  FloraScatterModifierOptions,
+  IslandTaperModifierOptions,
+  IvyOvergrowModifierOptions,
+  TerracesModifierOptions,
+} from '../types/voxel';
+import {
+  applyFloraScatterModifier,
+  applyIslandTaperModifier,
+  applyIvyOvergrowModifier,
+  applyTerracesModifier,
+} from './v11Modifiers';
+import {
   applyCleanupModifier,
   applyDeformModifier,
   applyDitherModifier,
@@ -70,6 +82,14 @@ export function evaluateModifierEntry(
       return applyCleanupModifier(voxels, opts as unknown as CleanupModifierOptions);
     case 'symmetry':
       return applySymmetryModifier(voxels, opts as unknown as SymmetryModifierOptions);
+    case 'island_taper':
+      return applyIslandTaperModifier(voxels, opts as unknown as IslandTaperModifierOptions);
+    case 'flora_scatter':
+      return applyFloraScatterModifier(voxels, opts as unknown as FloraScatterModifierOptions);
+    case 'terraces':
+      return applyTerracesModifier(voxels, opts as unknown as TerracesModifierOptions);
+    case 'ivy_overgrow':
+      return applyIvyOvergrowModifier(voxels, opts as unknown as IvyOvergrowModifierOptions);
     case 'boolean':
     default:
       return voxels;

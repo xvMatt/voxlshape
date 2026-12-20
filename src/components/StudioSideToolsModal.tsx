@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { CustomColorInput } from './CustomColorInput';
 import {
   X,
   Sun,
@@ -208,20 +209,18 @@ export const StudioSideToolsModal: React.FC<StudioSideToolsModalProps> = ({
                   <div className="grid grid-cols-2 gap-3">
                     <label className="flex items-center justify-between px-2.5 h-8 rounded bg-[var(--vxl-bg-control)] border border-[var(--vxl-border)]">
                       <span>Zenith</span>
-                      <input
-                        type="color"
+                      <CustomColorInput
                         value={renderSettings.skyTopColor}
                         onChange={(e) => onChangeRenderSettings({ skyTopColor: e.target.value })}
-                        className="w-5 h-5 bg-transparent cursor-pointer"
+                        className="w-5 h-5 cursor-pointer"
                       />
                     </label>
                     <label className="flex items-center justify-between px-2.5 h-8 rounded bg-[var(--vxl-bg-control)] border border-[var(--vxl-border)]">
                       <span>Horizon</span>
-                      <input
-                        type="color"
+                      <CustomColorInput
                         value={renderSettings.skyBottomColor}
                         onChange={(e) => onChangeRenderSettings({ skyBottomColor: e.target.value })}
-                        className="w-5 h-5 bg-transparent cursor-pointer"
+                        className="w-5 h-5 cursor-pointer"
                       />
                     </label>
                   </div>
@@ -401,11 +400,10 @@ export const StudioSideToolsModal: React.FC<StudioSideToolsModalProps> = ({
                   <div className="grid grid-cols-2 gap-3">
                     <label className="flex items-center justify-between px-2.5 h-8 rounded bg-[var(--vxl-bg-control)] border border-[var(--vxl-border)]">
                       <span>Tint</span>
-                      <input
-                        type="color"
+                      <CustomColorInput
                         value={renderSettings.fogColor ?? '#1a2030'}
                         onChange={(e) => onChangeRenderSettings({ fogColor: e.target.value })}
-                        className="w-5 h-5 bg-transparent cursor-pointer"
+                        className="w-5 h-5 cursor-pointer"
                       />
                     </label>
                     <div className="space-y-1">
